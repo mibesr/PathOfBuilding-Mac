@@ -8,12 +8,31 @@ cmake_minimum_required(VERSION 3.15)
 # to 11.0 to match the wrapper's CMAKE_OSX_DEPLOYMENT_TARGET. We auto-wire
 # the toolchain here so `cmake -B build` Just Works without the user
 # having to pass -DCMAKE_TOOLCHAIN_FILE.
-if (APPLE AND NOT DEFINED CACHE{VCPKG_TARGET_TRIPLET})
+# ----- Bidirectional macOS Architecture & vcpkg Triplet Resolution -----
+# Defaults to arm64-osx-pob. If either x64-osx-pob or CMAKE_OSX_ARCHITECTURES=x86_64
+# is specified, automatically aligns the other variable to prevent cross-compile mismatches.
+if (APPLE)
     list(APPEND VCPKG_OVERLAY_TRIPLETS
         "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-triplets")
     set(VCPKG_OVERLAY_TRIPLETS "${VCPKG_OVERLAY_TRIPLETS}" CACHE STRING "")
-    set(VCPKG_TARGET_TRIPLET "arm64-osx-pob" CACHE STRING "")
-    set(VCPKG_HOST_TRIPLET "arm64-osx-pob" CACHE STRING "")
+
+    if(NOT DEFINED VCPKG_TARGET_TRIPLET)
+        set(_default_triplet "arm64-osx-pob")
+        if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+            set(_default_triplet "x64-osx-pob")
+        endif()
+        set(VCPKG_TARGET_TRIPLET "${_default_triplet}" CACHE STRING "")
+    endif()
+
+    set(VCPKG_HOST_TRIPLET "${VCPKG_TARGET_TRIPLET}" CACHE STRING "")
+
+    if(NOT DEFINED CMAKE_OSX_ARCHITECTURES)
+        set(_default_arch "arm64")
+        if(VCPKG_TARGET_TRIPLET MATCHES "^x64-")
+            set(_default_arch "x86_64")
+        endif()
+        set(CMAKE_OSX_ARCHITECTURES "${_default_arch}" CACHE STRING "")
+    endif()
 endif()
 
 if (NOT DEFINED CMAKE_TOOLCHAIN_FILE)
@@ -39,6 +58,21 @@ endif()
 if (NOT DEFINED CACHE{CMAKE_OSX_DEPLOYMENT_TARGET})
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING
         "Minimum macOS version the .app bundle runs on")
+endif()
+
+# ----- Architecture-Specific ANGLE Backend Selection -----
+# Use Metal on arm64 (Apple Silicon). On x86_64 (Intel Macs), omit the "metal"
+# feature so ANGLE compiles with its native desktop OpenGL (CGL) backend, ensuring
+# compatibility with older Intel GPUs (MTLGPUFamilyMac1) and OCLP systems.
+set(_sg_vcpkg_json "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/vcpkg.json")
+if(EXISTS "${_sg_vcpkg_json}")
+    file(READ "${_sg_vcpkg_json}" _vcpkg_json_txt)
+    if(VCPKG_TARGET_TRIPLET MATCHES "^x64-")
+        string(REPLACE "\"features\": [\"metal\"]" "\"features\": []" _vcpkg_json_txt "${_vcpkg_json_txt}")
+    else()
+        string(REPLACE "\"features\": []" "\"features\": [\"metal\"]" _vcpkg_json_txt "${_vcpkg_json_txt}")
+    endif()
+    file(WRITE "${_sg_vcpkg_json}" "${_vcpkg_json_txt}")
 endif()
 
 project(PathOfBuilding-Mac C CXX)
@@ -83,11 +117,105 @@ set(POB_RES_DEST "${POB_BUNDLE_NAME}.app/Contents/Resources"
 # SimpleGraphic produces libSimpleGraphic.dylib + lcurl/lzip/lua-utf8/socket
 # helper modules. Its install rules use POB_BIN_DEST (set above) so everything
 # lands in Contents/MacOS.
+# ----- Idempotent SimpleGraphic Patches for macOS -----
+# (1) ImGui: Enable OpenGL ES 3.0 and link against ANGLE's libGLESv2 on Darwin
+#     instead of linking Apple's deprecated system OpenGL.framework.
+# (2) DPI & Cursor Scaling: Compute dpiScale and cursor coordinates from the actual
+#     framebuffer-to-window ratio (fbSize / size) to support both 2x Retina Metal
+#     surfaces and 1x CGL OpenGL surfaces seamlessly.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/CMakeLists.txt" _sg_cmake)
+string(REPLACE
+    "if (CMAKE_SYSTEM_NAME MATCHES \"Linux\")\n    # On Linux:"
+    "if (CMAKE_SYSTEM_NAME MATCHES \"Linux|Darwin\")\n    # On Linux/macOS:"
+    _sg_cmake "${_sg_cmake}")
+string(REPLACE
+    "if (CMAKE_SYSTEM_NAME MATCHES \"Linux\")\n    target_link_libraries(imgui PUBLIC glfw GLESv2)"
+    "if (CMAKE_SYSTEM_NAME MATCHES \"Linux|Darwin\")\n    target_link_libraries(imgui PUBLIC glfw unofficial::angle::libGLESv2)"
+    _sg_cmake "${_sg_cmake}")
+file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/CMakeLists.txt" "${_sg_cmake}")
+
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/system/win/sys_video.cpp" _sg_vid)
+if(NOT _sg_vid MATCHES "vid\.fbSize\[0\] / \(double\)vid\.size\[0\]")
+    string(REPLACE
+        "xpos *= vid.dpiScale;\n\typos *= vid.dpiScale;"
+        "if (vid.size[0] > 0 && vid.size[1] > 0) {\n\t\txpos *= (double)vid.fbSize[0] / (double)vid.size[0];\n\t\typos *= (double)vid.fbSize[1] / (double)vid.size[1];\n\t}"
+        _sg_vid "${_sg_vid}")
+    string(REPLACE
+        "if (!ignoreDpiScale) {\n\t\tglfwGetWindowContentScale(wnd, &sys->video->vid.dpiScale, nullptr);\n\t}"
+        "if (!ignoreDpiScale && vid.size[0] > 0) {\n\t\tvid.dpiScale = (float)vid.fbSize[0] / (float)vid.size[0];\n\t}"
+        _sg_vid "${_sg_vid}")
+    string(REPLACE
+        "if (!video->ignoreDpiScale) {\n\t\t\t\tvideo->vid.dpiScale = xScale;\n\t\t\t}"
+        "if (!video->ignoreDpiScale && video->vid.size[0] > 0) {\n\t\t\t\tvideo->vid.dpiScale = (float)video->vid.fbSize[0] / (float)video->vid.size[0];\n\t\t\t}"
+        _sg_vid "${_sg_vid}")
+    string(REPLACE
+        "vid.fbSize[0] = width;\n\t\tvid.fbSize[1] = height;"
+        "vid.fbSize[0] = width;\n\t\tvid.fbSize[1] = height;\n\t\tif (!ignoreDpiScale && vid.size[0] > 0) vid.dpiScale = (float)vid.fbSize[0] / (float)vid.size[0];"
+        _sg_vid "${_sg_vid}")
+    string(REPLACE
+        "if (!!(cur.flags & VID_MAXIMIZE)) {\n\t\t\tglfwMaximizeWindow(wnd);\n\t\t}\n\t\tglfwShowWindow(wnd);"
+        "if (!!(cur.flags & VID_MAXIMIZE)) {\n\t\t\tglfwMaximizeWindow(wnd);\n\t\t}\n\t\tglfwPollEvents();\n\t\tglfwShowWindow(wnd);"
+        _sg_vid "${_sg_vid}")
+    file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/system/win/sys_video.cpp" "${_sg_vid}")
+endif()
+
 add_subdirectory(SimpleGraphic)
 
 # ----- Bundle target -----
-set(POB_BUNDLE_VERSION "2.66.2"
-    CACHE STRING "PoB version — drives Info.plist and the App Support refresh marker")
+# ----- Single-Source Bundle Version Resolution & Submodule Sync -----
+# Auto-detects POB_BUNDLE_VERSION from ${POB_LUA_TREE}/manifest.xml when omitted.
+# If explicitly passed and out of sync with the submodule, automatically checks out
+# the matching release tag so Info.plist, Lua scripts, and manifest.xml stay aligned.
+function(_read_pob_manifest_version out_var)
+    set(_ver "")
+    if(EXISTS "${POB_LUA_TREE}/manifest.xml")
+        file(READ "${POB_LUA_TREE}/manifest.xml" _ver_manifest)
+        if(_ver_manifest MATCHES "<Version[^>]*number=\"([^\"]+)\"")
+            set(_ver "${CMAKE_MATCH_1}")
+        endif()
+    endif()
+    set(${out_var} "${_ver}" PARENT_SCOPE)
+endfunction()
+
+_read_pob_manifest_version(_manifest_pob_version)
+
+if(NOT DEFINED POB_BUNDLE_VERSION OR POB_BUNDLE_VERSION STREQUAL "")
+    if(NOT _manifest_pob_version STREQUAL "")
+        set(POB_BUNDLE_VERSION "${_manifest_pob_version}"
+            CACHE STRING "PoB version — auto-detected from manifest.xml" FORCE)
+    else()
+        set(POB_BUNDLE_VERSION "0.0.0"
+            CACHE STRING "PoB version — fallback default" FORCE)
+    endif()
+elseif(NOT _manifest_pob_version STREQUAL "" AND NOT POB_BUNDLE_VERSION STREQUAL _manifest_pob_version)
+    message(STATUS "POB_BUNDLE_VERSION (${POB_BUNDLE_VERSION}) differs from manifest.xml (${_manifest_pob_version}), syncing submodule ${POB_LUA_TREE}...")
+    find_package(Git QUIET)
+    if(GIT_FOUND AND EXISTS "${POB_LUA_TREE}/.git")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" -C "${POB_LUA_TREE}" fetch --depth=1 --tags --prune
+            RESULT_VARIABLE _git_fetch_res
+            OUTPUT_QUIET ERROR_QUIET
+        )
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" -C "${POB_LUA_TREE}" checkout "v${POB_BUNDLE_VERSION}"
+            RESULT_VARIABLE _git_co_res
+            OUTPUT_QUIET ERROR_QUIET
+        )
+        if(NOT _git_co_res EQUAL 0)
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" -C "${POB_LUA_TREE}" checkout "${POB_BUNDLE_VERSION}"
+                RESULT_VARIABLE _git_co_res
+            )
+        endif()
+        if(_git_co_res EQUAL 0)
+            _read_pob_manifest_version(_manifest_pob_version)
+            message(STATUS "Synced submodule ${POB_LUA_TREE} to version ${_manifest_pob_version}")
+        else()
+            message(WARNING "Failed to checkout tag v${POB_BUNDLE_VERSION} or ${POB_BUNDLE_VERSION} in ${POB_LUA_TREE}")
+        endif()
+    endif()
+endif()
+message(STATUS "Bundling ${POB_BUNDLE_NAME} version ${POB_BUNDLE_VERSION}")
 
 set(POB_MAC_VERSION "dev"
     CACHE STRING "Wrapper release tag (mac-vX.Y.Z) — drives the in-app update notifier; \"dev\" disables it")

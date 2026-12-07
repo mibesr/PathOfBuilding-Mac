@@ -1,0 +1,54 @@
+name: Auto-update PoB Submodules
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    name: Check & Update Submodules
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.PAT_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Update PathOfBuilding (PoE1) to latest release tag
+        run: |
+          git -C PathOfBuilding fetch --tags --prune
+          LATEST_POE1=$(git -C PathOfBuilding tag --sort=-v:refname | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+          echo "Latest PoE1 tag: $LATEST_POE1"
+          if [ -n "$LATEST_POE1" ]; then
+            git -C PathOfBuilding checkout "$LATEST_POE1"
+          fi
+
+      - name: Update PathOfBuilding-PoE2 to latest release tag
+        run: |
+          git -C PathOfBuilding-PoE2 fetch --tags --prune
+          LATEST_POE2=$(git -C PathOfBuilding-PoE2 tag --sort=-v:refname | grep -E '^v?0\.[0-9]+\.[0-9]+$' | head -n 1)
+          echo "Latest PoE2 tag: $LATEST_POE2"
+          if [ -n "$LATEST_POE2" ]; then
+            git -C PathOfBuilding-PoE2 checkout "$LATEST_POE2"
+          fi
+
+      - name: Commit and push if updated
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
+
+          if ! git diff --quiet PathOfBuilding PathOfBuilding-PoE2; then
+            POE1_VER=$(grep -oE 'number="[^"]+"' PathOfBuilding/manifest.xml | head -n 1 | cut -d'"' -f2)
+            POE2_VER=$(grep -oE 'number="[^"]+"' PathOfBuilding-PoE2/manifest.xml | head -n 1 | cut -d'"' -f2)
+            git add PathOfBuilding PathOfBuilding-PoE2
+            git commit -m "chore(submodules): bump PoE1 to ${POE1_VER}, PoE2 to ${POE2_VER}"
+            git push
+          else
+            echo "Submodules are already up to date."
+          fi

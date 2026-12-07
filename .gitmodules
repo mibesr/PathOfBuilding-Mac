@@ -2,6 +2,7 @@
 	path = SimpleGraphic
 	url = git@github.com:stevschmid/PathOfBuilding-SimpleGraphic.git
 	branch = macos-port
+	ignore = dirty
 [submodule "PathOfBuilding"]
 	path = PathOfBuilding
 	url = https://github.com/PathOfBuildingCommunity/PathOfBuilding.git

@@ -112,8 +112,9 @@ jobs:
           echo "POB_VERSION=$VER" >> $GITHUB_ENV
 
       - name: Sign with Developer ID
-        if: inputs.is_release && secrets.MACOS_CERT_P12_BASE64 != ''
+        if: inputs.is_release && env.CERT_P12_BASE64 != ''
         env:
+          CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           CODESIGN_IDENTITY: "Developer ID Application: Steven Schmid (7TVVHXAFFG)"
         run: macos/sign.sh "stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.bundle_name }}.app"
 

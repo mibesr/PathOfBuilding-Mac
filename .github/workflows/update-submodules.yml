@@ -20,21 +20,25 @@ jobs:
           submodules: true
           token: ${{ secrets.PAT_TOKEN || secrets.GITHUB_TOKEN }}
 
-      - name: Update PathOfBuilding (PoE1) to latest release tag
+      - name: Update PathOfBuilding (PoE1) to latest GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git -C PathOfBuilding fetch --tags --prune
-          LATEST_POE1=$(git -C PathOfBuilding tag --sort=-v:refname | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
-          echo "Latest PoE1 tag: $LATEST_POE1"
+          LATEST_POE1=$(gh api repos/PathOfBuildingCommunity/PathOfBuilding/releases/latest --jq .tag_name)
+          echo "Latest PoE1 release: $LATEST_POE1"
           if [ -n "$LATEST_POE1" ]; then
+            git -C PathOfBuilding fetch --depth=1 origin "refs/tags/${LATEST_POE1}:refs/tags/${LATEST_POE1}"
             git -C PathOfBuilding checkout "$LATEST_POE1"
           fi
 
-      - name: Update PathOfBuilding-PoE2 to latest release tag
+      - name: Update PathOfBuilding-PoE2 to latest GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git -C PathOfBuilding-PoE2 fetch --tags --prune
-          LATEST_POE2=$(git -C PathOfBuilding-PoE2 tag --sort=-v:refname | grep -E '^v?0\.[0-9]+\.[0-9]+$' | head -n 1)
-          echo "Latest PoE2 tag: $LATEST_POE2"
+          LATEST_POE2=$(gh api repos/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest --jq .tag_name)
+          echo "Latest PoE2 release: $LATEST_POE2"
           if [ -n "$LATEST_POE2" ]; then
+            git -C PathOfBuilding-PoE2 fetch --depth=1 origin "refs/tags/${LATEST_POE2}:refs/tags/${LATEST_POE2}"
             git -C PathOfBuilding-PoE2 checkout "$LATEST_POE2"
           fi
 

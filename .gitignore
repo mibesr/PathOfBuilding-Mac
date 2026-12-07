@@ -14,6 +14,7 @@ CMakeUserPresets.json
 # Out-of-source build directory
 build*/
 stage*/
+.cache/
 
 # macOS Finder metadata
 .DS_Store

@@ -117,83 +117,26 @@ set(POB_RES_DEST "${POB_BUNDLE_NAME}.app/Contents/Resources"
 # SimpleGraphic produces libSimpleGraphic.dylib + lcurl/lzip/lua-utf8/socket
 # helper modules. Its install rules use POB_BIN_DEST (set above) so everything
 # lands in Contents/MacOS.
-# ----- Idempotent SimpleGraphic Patches for macOS -----
-# (1) ImGui: Enable OpenGL ES 3.0 and link against ANGLE's libGLESv2 on Darwin
-#     instead of linking Apple's deprecated system OpenGL.framework.
-# (2) DPI & Cursor Scaling: Compute dpiScale and cursor coordinates from the actual
-#     framebuffer-to-window ratio (fbSize / size) to support both 2x Retina Metal
-#     surfaces and 1x CGL OpenGL surfaces seamlessly.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/CMakeLists.txt" _sg_cmake)
-string(REPLACE
-    "if (CMAKE_SYSTEM_NAME MATCHES \"Linux\")\n    # On Linux:"
-    "if (CMAKE_SYSTEM_NAME MATCHES \"Linux|Darwin\")\n    # On Linux/macOS:"
-    _sg_cmake "${_sg_cmake}")
-string(REPLACE
-    "if (CMAKE_SYSTEM_NAME MATCHES \"Linux\")\n    target_link_libraries(imgui PUBLIC glfw GLESv2)"
-    "if (CMAKE_SYSTEM_NAME MATCHES \"Linux|Darwin\")\n    target_link_libraries(imgui PUBLIC glfw unofficial::angle::libGLESv2)"
-    _sg_cmake "${_sg_cmake}")
-file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/CMakeLists.txt" "${_sg_cmake}")
-
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/system/win/sys_video.cpp" _sg_vid)
-if(NOT _sg_vid MATCHES "vid\.fbSize\[0\] / \(double\)vid\.size\[0\]")
-    string(REPLACE
-        "xpos *= vid.dpiScale;\n\typos *= vid.dpiScale;"
-        "if (vid.size[0] > 0 && vid.size[1] > 0) {\n\t\txpos *= (double)vid.fbSize[0] / (double)vid.size[0];\n\t\typos *= (double)vid.fbSize[1] / (double)vid.size[1];\n\t}"
-        _sg_vid "${_sg_vid}")
-    string(REPLACE
-        "if (!ignoreDpiScale) {\n\t\tglfwGetWindowContentScale(wnd, &sys->video->vid.dpiScale, nullptr);\n\t}"
-        "if (!ignoreDpiScale && vid.size[0] > 0) {\n\t\tvid.dpiScale = (float)vid.fbSize[0] / (float)vid.size[0];\n\t}"
-        _sg_vid "${_sg_vid}")
-    string(REPLACE
-        "if (!video->ignoreDpiScale) {\n\t\t\t\tvideo->vid.dpiScale = xScale;\n\t\t\t}"
-        "if (!video->ignoreDpiScale && video->vid.size[0] > 0) {\n\t\t\t\tvideo->vid.dpiScale = (float)video->vid.fbSize[0] / (float)video->vid.size[0];\n\t\t\t}"
-        _sg_vid "${_sg_vid}")
-    string(REPLACE
-        "vid.fbSize[0] = width;\n\t\tvid.fbSize[1] = height;"
-        "vid.fbSize[0] = width;\n\t\tvid.fbSize[1] = height;\n\t\tif (!ignoreDpiScale && vid.size[0] > 0) vid.dpiScale = (float)vid.fbSize[0] / (float)vid.size[0];"
-        _sg_vid "${_sg_vid}")
-    string(REPLACE
-        "if (!!(cur.flags & VID_MAXIMIZE)) {\n\t\t\tglfwMaximizeWindow(wnd);\n\t\t}\n\t\tglfwShowWindow(wnd);"
-        "if (!!(cur.flags & VID_MAXIMIZE)) {\n\t\t\tglfwMaximizeWindow(wnd);\n\t\t}\n\t\tglfwPollEvents();\n\t\tglfwShowWindow(wnd);"
-        _sg_vid "${_sg_vid}")
-    file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/system/win/sys_video.cpp" "${_sg_vid}")
+# ----- Idempotent SimpleGraphic Patch for macOS -----
+set(_sg_patch "${CMAKE_CURRENT_SOURCE_DIR}/macos/patches/simplegraphic-macos.patch")
+execute_process(
+    COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic" apply --check --ignore-whitespace "${_sg_patch}"
+    RESULT_VARIABLE _sg_can_patch
+    OUTPUT_QUIET ERROR_QUIET
+)
+if(_sg_can_patch EQUAL 0)
+    message(STATUS "Applying macOS patch to SimpleGraphic...")
+    execute_process(
+        COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic" apply --ignore-whitespace "${_sg_patch}"
+        RESULT_VARIABLE _sg_patch_res
+    )
+    if(NOT _sg_patch_res EQUAL 0)
+        message(FATAL_ERROR "Failed to apply ${_sg_patch}")
+    endif()
 endif()
-
-
-# (3) macOS CoreText CJK/Hangul Glyph Fallback: Dynamically rasterize non-ASCII
-#     Unicode codepoints via CoreText so SimpleGraphic renders CJK/Hangul cleanly
-#     instead of [U+XXXX] tofu boxes.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/render/r_font.cpp" _sg_font)
-if(NOT _sg_font MATCHES "mac_coretext_font.h")
-    string(REPLACE
-        "#include \"r_local.h\""
-        "#include \"r_local.h\"\n#ifdef __APPLE__\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/macos/mac_coretext_font.h\"\n#endif"
-        _sg_font "${_sg_font}")
-    string(REPLACE
-        "\t\telse if (ch >= (unsigned)fh->numGlyph) {\n\t\t\tauto tofu = BuildTofuString(ch);"
-        "\t\telse if (ch >= (unsigned)fh->numGlyph) {\n#ifdef __APPLE__\n\t\t\tif (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, ch)) {\n\t\t\t\twidth += mg->advance;\n\t\t\t\twidth = std::ceil(width);\n\t\t\t\t++idx;\n\t\t\t\tcontinue;\n\t\t\t}\n#endif\n\t\t\tauto tofu = BuildTofuString(ch);"
-        _sg_font "${_sg_font}")
-    string(REPLACE
-        "\t\telse if (*I >= (unsigned)fh->numGlyph) {\n\t\t\tauto tofu = BuildTofuString(*I);"
-        "\t\telse if (*I >= (unsigned)fh->numGlyph) {\n#ifdef __APPLE__\n\t\t\tif (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, *I)) {\n\t\t\t\tx += mg->advance;\n\t\t\t\tx = std::ceil(x);\n\t\t\t\tif (curX <= x) {\n\t\t\t\t\treturn std::distance(str.begin(), I);\n\t\t\t\t}\n\t\t\t\t++I;\n\t\t\t\tcontinue;\n\t\t\t}\n#endif\n\t\t\tauto tofu = BuildTofuString(*I);"
-        _sg_font "${_sg_font}")
-    string(REPLACE
-        "\t\t// Draw unprintable characters as tofu placeholders\n\t\tauto ch = tail[0];\n\t\tif (ch >= (unsigned)fh->numGlyph) {\n\t\t\tauto tofu = BuildTofuString(ch);"
-        "\t\t// Draw unprintable characters via macOS CoreText or tofu placeholders\n\t\tauto ch = tail[0];\n\t\tif (ch >= (unsigned)fh->numGlyph) {\n#ifdef __APPLE__\n\t\t\tif (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, ch)) {\n\t\t\t\tif (curTex != mg->tex) {\n\t\t\t\t\tcurTex = mg->tex;\n\t\t\t\t\trenderer->curLayer->Bind(mg->tex);\n\t\t\t\t}\n\t\t\t\tif (x + mg->width >= 0 && x < renderer->VirtualScreenWidth()) {\n\t\t\t\t\trenderer->curLayer->Quad(\n\t\t\t\t\t\t0.0f, 0.0f, x, y,\n\t\t\t\t\t\t1.0f, 0.0f, x + mg->width, y,\n\t\t\t\t\t\t1.0f, 1.0f, x + mg->width, y + mg->height,\n\t\t\t\t\t\t0.0f, 1.0f, x, y + mg->height\n\t\t\t\t\t);\n\t\t\t\t}\n\t\t\t\tx += mg->advance;\n\t\t\t\tx = std::ceil(x);\n\t\t\t\ttail = tail.substr(1);\n\t\t\t\tcontinue;\n\t\t\t}\n#endif\n\t\t\tauto tofu = BuildTofuString(ch);"
-        _sg_font "${_sg_font}")
-    file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/render/r_font.cpp" "${_sg_font}")
-endif()
-
-
-# (4) Fix r_tex_c in-memory image constructor member shadowing in r_texture.cpp
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/render/r_texture.cpp" _sg_tex)
-string(REPLACE
-    "r_tex_c::r_tex_c(r_ITexManager* manager, std::unique_ptr<image_c> img, int flags)\n{\n\tInit(manager, {}, flags);\n\n\t// Direct upload\n\timg = BuildMipSet(std::move(img));"
-    "r_tex_c::r_tex_c(r_ITexManager* manager, std::unique_ptr<image_c> inImg, int flags)\n{\n\tInit(manager, {}, flags);\n\n\t// Direct upload\n\tthis->img = BuildMipSet(std::move(inImg));"
-    _sg_tex "${_sg_tex}")
-file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/render/r_texture.cpp" "${_sg_tex}")
 
 add_subdirectory(SimpleGraphic)
+target_include_directories(SimpleGraphic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/macos")
 
 # ----- Bundle target -----
 # ----- Single-Source Bundle Version Resolution & Submodule Sync -----

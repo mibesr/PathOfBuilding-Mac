@@ -1,3 +1,7 @@
+-- Synced from upstream repository: Hsiung-Shao/PobTools-zh
+-- Upstream path: pob-zh-engine/inject_poe2.lua
+-- Upstream commit: db06141dc856 (2026-12-06)
+
 -- inject_poe2.lua
 --
 -- PoE2-only rules for poecharm_inject.lua; loaded only when the engine says the game is poe2

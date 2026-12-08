@@ -1,3 +1,7 @@
+-- Synced from upstream repository: Hsiung-Shao/PobTools-zh
+-- Upstream path: pob-zh-engine/poecharm_inject.lua
+-- Upstream commit: db06141dc856 (2026-12-06)
+
 -- poecharm_inject.lua
 --
 -- Engine-owned runtime patch for POB CJK search & input. The engine

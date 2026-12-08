@@ -28,15 +28,18 @@ public:
         if (!renderer || !renderer->texMan || height <= 0) {
             return nullptr;
         }
-        uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(height)) << 32) |
-                       static_cast<uint64_t>(static_cast<uint32_t>(cp));
+        if (texMan_ != renderer->texMan) {
+            Clear();
+            texMan_ = renderer->texMan;
+        }
+
+        uint64_t key = (uint64_t(uint32_t(height)) << 32) | uint64_t(uint32_t(cp));
         auto it = cache_.find(key);
         if (it != cache_.end()) {
             return it->second.tex ? &it->second : nullptr;
         }
 
-        MacGlyphEntry entry = RasterizeGlyph(renderer, height, cp);
-        auto [inserted, _] = cache_.emplace(key, entry);
+        auto [inserted, _] = cache_.emplace(key, RasterizeGlyph(renderer, height, cp));
         return inserted->second.tex ? &inserted->second : nullptr;
     }
 
@@ -45,52 +48,60 @@ public:
             delete kv.second.tex;
         }
         cache_.clear();
+        texMan_ = nullptr;
     }
 
 private:
-    MacCoreTextGlyphCache() = default;
-    ~MacCoreTextGlyphCache() { Clear(); }
+    MacCoreTextGlyphCache() : colorSpace_(CGColorSpaceCreateDeviceRGB()) {}
+    ~MacCoreTextGlyphCache() {
+        Clear();
+        for (auto& kv : baseFonts_) {
+            if (kv.second) CFRelease(kv.second);
+        }
+        if (colorSpace_) CGColorSpaceRelease(colorSpace_);
+    }
+
+    CTFontRef GetBaseFont(int fontSizePx) {
+        auto it = baseFonts_.find(fontSizePx);
+        if (it != baseFonts_.end()) return it->second;
+
+        CGFloat sz = CGFloat(fontSizePx);
+        CTFontRef f = CTFontCreateWithName(CFSTR("PingFangSC-Regular"), sz, nullptr);
+        if (!f) f = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, sz, nullptr);
+        baseFonts_[fontSizePx] = f;
+        return f;
+    }
 
     MacGlyphEntry RasterizeGlyph(r_renderer_c* renderer, int height, char32_t cp) {
         MacGlyphEntry out{};
+        if (!colorSpace_) return out;
 
         UniChar utf16[2];
         CFIndex utf16Len = 0;
         if (cp <= 0xFFFF) {
-            utf16[0] = static_cast<UniChar>(cp);
+            utf16[0] = UniChar(cp);
             utf16Len = 1;
         } else if (cp <= 0x10FFFF) {
             char32_t v = cp - 0x10000;
-            utf16[0] = static_cast<UniChar>(0xD800 + (v >> 10));
-            utf16[1] = static_cast<UniChar>(0xDC00 + (v & 0x3FF));
+            utf16[0] = UniChar(0xD800 + (v >> 10));
+            utf16[1] = UniChar(0xDC00 + (v & 0x3FF));
             utf16Len = 2;
         } else {
             return out;
         }
 
-        CGFloat fontSize = static_cast<CGFloat>(height) * 0.86;
-        if (fontSize < 8.0) fontSize = 8.0;
+        int fontSizePx = std::max(8, int(std::lround(height * 0.86)));
+        CTFontRef baseFont = GetBaseFont(fontSizePx);
+        if (!baseFont) return out;
 
-        CTFontRef baseFont = CTFontCreateWithName(CFSTR("PingFangSC-Regular"), fontSize, nullptr);
-        if (!baseFont) {
-            baseFont = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, fontSize, nullptr);
-        }
-        if (!baseFont) {
-            return out;
-        }
-
-        CFStringRef strRef = CFStringCreateWithCharacters(kCFAllocatorDefault, utf16, utf16Len);
-        if (!strRef) {
-            CFRelease(baseFont);
-            return out;
-        }
+        CFStringRef strRef = CFStringCreateWithCharactersNoCopy(
+            kCFAllocatorDefault, utf16, utf16Len, kCFAllocatorNull);
+        if (!strRef) return out;
 
         CTFontRef font = CTFontCreateForString(baseFont, strRef, CFRangeMake(0, utf16Len));
         CFRelease(strRef);
         if (!font) {
-            font = baseFont;
-        } else {
-            CFRelease(baseFont);
+            font = CTFontRef(CFRetain(baseFont));
         }
 
         CGGlyph glyphs[2] = {0, 0};
@@ -101,25 +112,16 @@ private:
 
         CGSize advances[2] = {};
         double adv = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, glyphs, advances, 1);
-        int advancePx = static_cast<int>(std::ceil(adv));
-        if (advancePx < 1) advancePx = height;
-
+        int advancePx = std::max(1, int(std::ceil(adv)));
         int texW = advancePx + 2;
         int texH = height;
 
-        std::vector<uint8_t> rgba(static_cast<size_t>(texW) * static_cast<size_t>(texH) * 4, 0);
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGContextRef ctx = CGBitmapContextCreate(
-            rgba.data(),
-            static_cast<size_t>(texW),
-            static_cast<size_t>(texH),
-            8,
-            static_cast<size_t>(texW) * 4,
-            cs,
-            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
-        );
-        CGColorSpaceRelease(cs);
+        size_t byteCount = size_t(texW) * size_t(texH) * 4;
+        scratchRgba_.assign(byteCount, 0);
 
+        CGContextRef ctx = CGBitmapContextCreate(
+            scratchRgba_.data(), size_t(texW), size_t(texH), 8, size_t(texW) * 4,
+            colorSpace_, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
         if (!ctx) {
             CFRelease(font);
             return out;
@@ -127,9 +129,7 @@ private:
 
         CGFloat descent = CTFontGetDescent(font);
         CGFloat ascent = CTFontGetAscent(font);
-        CGFloat totalH = ascent + descent;
-        CGFloat baselineY = descent + (static_cast<CGFloat>(texH) - totalH) * 0.5;
-        if (baselineY < descent) baselineY = descent;
+        CGFloat baselineY = std::max(descent, descent + (CGFloat(texH) - (ascent + descent)) * 0.5);
 
         CGContextSetShouldAntialias(ctx, true);
         CGContextSetAllowsAntialiasing(ctx, true);
@@ -138,21 +138,19 @@ private:
 
         CGPoint pos = CGPointMake(1.0, baselineY);
         CTFontDrawGlyphs(font, glyphs, &pos, 1, ctx);
-
         CGContextRelease(ctx);
         CFRelease(font);
 
-        for (size_t i = 0; i < rgba.size(); i += 4) {
-            uint8_t a = rgba[i + 3];
-            if (a > 0) {
-                rgba[i + 0] = 255;
-                rgba[i + 1] = 255;
-                rgba[i + 2] = 255;
+        for (size_t i = 0; i < byteCount; i += 4) {
+            if (scratchRgba_[i + 3] > 0) {
+                scratchRgba_[i + 0] = 255;
+                scratchRgba_[i + 1] = 255;
+                scratchRgba_[i + 2] = 255;
             }
         }
 
         auto img = std::make_unique<image_c>(renderer->sys ? renderer->sys->con : nullptr);
-        if (!img->CopyRaw(IMGTYPE_RGBA, static_cast<dword>(texW), static_cast<dword>(texH), rgba.data())) {
+        if (!img->CopyRaw(IMGTYPE_RGBA, dword(texW), dword(texH), scratchRgba_.data())) {
             return out;
         }
 
@@ -162,14 +160,15 @@ private:
             return out;
         }
 
-        out.tex = tex;
-        out.width = texW;
-        out.height = texH;
-        out.advance = advancePx;
+        out = { tex, texW, texH, advancePx };
         return out;
     }
 
+    r_ITexManager* texMan_ = nullptr;
+    CGColorSpaceRef colorSpace_ = nullptr;
+    std::unordered_map<int, CTFontRef> baseFonts_;
     std::unordered_map<uint64_t, MacGlyphEntry> cache_;
+    std::vector<uint8_t> scratchRgba_;
 };
 
 #endif // __APPLE__

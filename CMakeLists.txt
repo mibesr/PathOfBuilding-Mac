@@ -159,6 +159,40 @@ if(NOT _sg_vid MATCHES "vid\.fbSize\[0\] / \(double\)vid\.size\[0\]")
     file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/system/win/sys_video.cpp" "${_sg_vid}")
 endif()
 
+
+# (3) macOS CoreText CJK/Hangul Glyph Fallback: Dynamically rasterize non-ASCII
+#     Unicode codepoints via CoreText so SimpleGraphic renders CJK/Hangul cleanly
+#     instead of [U+XXXX] tofu boxes.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/render/r_font.cpp" _sg_font)
+if(NOT _sg_font MATCHES "mac_coretext_font.h")
+    string(REPLACE
+        "#include \"r_local.h\""
+        "#include \"r_local.h\"\n#ifdef __APPLE__\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/macos/mac_coretext_font.h\"\n#endif"
+        _sg_font "${_sg_font}")
+    string(REPLACE
+        "\t\telse if (ch >= (unsigned)fh->numGlyph) {\n\t\t\tauto tofu = BuildTofuString(ch);"
+        "\t\telse if (ch >= (unsigned)fh->numGlyph) {\n#ifdef __APPLE__\n\t\t\tif (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, ch)) {\n\t\t\t\twidth += mg->advance;\n\t\t\t\twidth = std::ceil(width);\n\t\t\t\t++idx;\n\t\t\t\tcontinue;\n\t\t\t}\n#endif\n\t\t\tauto tofu = BuildTofuString(ch);"
+        _sg_font "${_sg_font}")
+    string(REPLACE
+        "\t\telse if (*I >= (unsigned)fh->numGlyph) {\n\t\t\tauto tofu = BuildTofuString(*I);"
+        "\t\telse if (*I >= (unsigned)fh->numGlyph) {\n#ifdef __APPLE__\n\t\t\tif (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, *I)) {\n\t\t\t\tx += mg->advance;\n\t\t\t\tx = std::ceil(x);\n\t\t\t\tif (curX <= x) {\n\t\t\t\t\treturn std::distance(str.begin(), I);\n\t\t\t\t}\n\t\t\t\t++I;\n\t\t\t\tcontinue;\n\t\t\t}\n#endif\n\t\t\tauto tofu = BuildTofuString(*I);"
+        _sg_font "${_sg_font}")
+    string(REPLACE
+        "\t\t// Draw unprintable characters as tofu placeholders\n\t\tauto ch = tail[0];\n\t\tif (ch >= (unsigned)fh->numGlyph) {\n\t\t\tauto tofu = BuildTofuString(ch);"
+        "\t\t// Draw unprintable characters via macOS CoreText or tofu placeholders\n\t\tauto ch = tail[0];\n\t\tif (ch >= (unsigned)fh->numGlyph) {\n#ifdef __APPLE__\n\t\t\tif (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, ch)) {\n\t\t\t\tif (curTex != mg->tex) {\n\t\t\t\t\tcurTex = mg->tex;\n\t\t\t\t\trenderer->curLayer->Bind(mg->tex);\n\t\t\t\t}\n\t\t\t\tif (x + mg->width >= 0 && x < renderer->VirtualScreenWidth()) {\n\t\t\t\t\trenderer->curLayer->Quad(\n\t\t\t\t\t\t0.0f, 0.0f, x, y,\n\t\t\t\t\t\t1.0f, 0.0f, x + mg->width, y,\n\t\t\t\t\t\t1.0f, 1.0f, x + mg->width, y + mg->height,\n\t\t\t\t\t\t0.0f, 1.0f, x, y + mg->height\n\t\t\t\t\t);\n\t\t\t\t}\n\t\t\t\tx += mg->advance;\n\t\t\t\tx = std::ceil(x);\n\t\t\t\ttail = tail.substr(1);\n\t\t\t\tcontinue;\n\t\t\t}\n#endif\n\t\t\tauto tofu = BuildTofuString(ch);"
+        _sg_font "${_sg_font}")
+    file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/render/r_font.cpp" "${_sg_font}")
+endif()
+
+
+# (4) Fix r_tex_c in-memory image constructor member shadowing in r_texture.cpp
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/render/r_texture.cpp" _sg_tex)
+string(REPLACE
+    "r_tex_c::r_tex_c(r_ITexManager* manager, std::unique_ptr<image_c> img, int flags)\n{\n\tInit(manager, {}, flags);\n\n\t// Direct upload\n\timg = BuildMipSet(std::move(img));"
+    "r_tex_c::r_tex_c(r_ITexManager* manager, std::unique_ptr<image_c> inImg, int flags)\n{\n\tInit(manager, {}, flags);\n\n\t// Direct upload\n\tthis->img = BuildMipSet(std::move(inImg));"
+    _sg_tex "${_sg_tex}")
+file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/SimpleGraphic/engine/render/r_texture.cpp" "${_sg_tex}")
+
 add_subdirectory(SimpleGraphic)
 
 # ----- Bundle target -----
@@ -385,26 +419,4 @@ if (POB_ENABLE_I18N)
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/macos/i18n"
         DESTINATION "${POB_RES_DEST}/src"
     )
-
-    # Replace Latin-only SimpleGraphic fonts with a system font covering CJK + Hangul
-    install(CODE "
-        set(_fonts_dir [=[${CMAKE_INSTALL_PREFIX}/${POB_RES_DEST}/SimpleGraphic/Fonts]=])
-        set(_sys_font \"\")
-        foreach(_cand IN ITEMS
-            \"/System/Library/Fonts/AppleSDGothicNeo.ttc\"
-            \"/System/Library/Fonts/PingFang.ttc\"
-            \"/System/Library/Fonts/STHeiti Medium.ttc\")
-            if (EXISTS \"\${_cand}\")
-                set(_sys_font \"\${_cand}\")
-                break()
-            endif()
-        endforeach()
-        if (NOT _sys_font STREQUAL \"\" AND EXISTS \"\${_fonts_dir}\")
-            file(GLOB _ttf_files \"\${_fonts_dir}/*.ttf\" \"\${_fonts_dir}/*.otf\")
-            foreach(_f IN LISTS _ttf_files)
-                file(COPY_FILE \"\${_sys_font}\" \"\${_f}\")
-            endforeach()
-            message(STATUS \"Replaced bundled fonts with CJK/Hangul system font: \${_sys_font}\")
-        endif()
-    ")
 endif()

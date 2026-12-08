@@ -68,7 +68,7 @@ ensureDir(DATA_DIR)
 local prefs = {
     locale = os.getenv("POB_LOCALE") or "en",
     last_active_locale = "zh-rCN",
-    data_tag = ""
+    data_num = 0
 }
 do
     local f = io.open(PREFS_FILE, "r")
@@ -107,8 +107,22 @@ local keepEnglishScope = {}
 local drawOverrideMap = {}
 local dictLoadedCount = 0
 local isDownloadingPack = false
-
-local function showNoticePopup(title, msg)
+local activeProgressPopup = nil
+local function updateNoticePopupMsg(msg)
+    if activeProgressPopup and type(main) == "table" and type(main.popups) == "table" and main.popups[1] == activeProgressPopup then
+        local ctrls = activeProgressPopup.controls
+        if type(ctrls) == "table" then
+            if ctrls.msg then ctrls.msg.label = msg return end
+            for _, c in pairs(ctrls) do
+                if type(c) == "table" and type(c.label) == "string" and (c.label:find("Please wait", 1, true) or c.label:find("%", 1, true) or c.label:find("MB", 1, true) or c.label:find("Extracting", 1, true) or c.label:find("Loading", 1, true)) then
+                    c.label = msg return
+                end
+            end
+        end
+    end
+    activeProgressPopup = nil
+end
+local function showNoticePopup(title, msg, trackProgress)
     log(title .. ": " .. msg:gsub("\n", " "))
     if type(SetWindowTitle) == "function" then
         SetWindowTitle("Path of Building - " .. title)
@@ -119,6 +133,7 @@ local function showNoticePopup(title, msg)
             pcall(main.ClosePopup, main)
         end
         pcall(main.OpenMessagePopup, main, title, msg)
+        if trackProgress and type(main.popups) == "table" then activeProgressPopup = main.popups[1] end
     end
 end
 
@@ -298,6 +313,182 @@ local function extractZip(zipPath, destDir)
     return false
 end
 
+local PROTO = "https"
+local HOST = "github.com"
+local PACK_REPO = "Hsiung-Shao/PobTools-zh"
+local DEFAULT_DATA_NUM = 28
+
+local function getReleasesApiUrl()
+    return PROTO .. "://api." .. HOST .. "/repos/" .. PACK_REPO .. "/releases"
+end
+
+local function getReleaseAssetUrl(tag, fileName)
+    return PROTO .. "://" .. HOST .. "/" .. PACK_REPO .. "/releases/download/" .. tag .. "/" .. fileName
+end
+
+local asyncLoadTask = nil
+local function stepAsyncLoad()
+    if not asyncLoadTask then return end
+    local t = asyncLoadTask
+    if t.idx > #t.loadOrder then
+        asyncLoadTask = nil
+        updateWindowBadge()
+        log(string.format("Loaded %d entries for %s (%s)", dictLoadedCount, GAME, prefs.locale))
+        if t.onDone then t.onDone() end
+        return
+    end
+    local fileName = t.loadOrder[t.idx]
+    if t.onProgress then t.onProgress(fileName, t.idx, #t.loadOrder) end
+    local srcName = fileName:gsub("%.json$", "")
+    local srcBucket = { exact = {}, patterns = {} }
+    dictBySource[srcName] = srcBucket
+    local doc = readJsonFile(t.baseDir .. "/" .. fileName)
+    local entries = doc and doc.entries
+    if type(entries) == "table" then
+        for k, v in pairs(entries) do
+            local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
+            if type(k) == "string" and type(val) == "string" and k ~= "" and val ~= "" and not t.blacklist[k] then
+                dictMerged[k] = val
+                srcBucket.exact[k] = val
+                if not reverseMap[val] then reverseMap[val] = k end
+                local compiled = compileTemplate(k, val)
+                if compiled then patternList[#patternList + 1] = compiled srcBucket.patterns[#srcBucket.patterns + 1] = compiled end
+                dictLoadedCount = dictLoadedCount + 1
+            end
+        end
+    end
+    t.idx = t.idx + 1
+end
+
+local function loadDictionariesAsync(onProgress, onDone)
+    dictMerged, dictBySource, patternList, reverseMap, dictLoadedCount, asyncLoadTask = {}, {}, {}, {}, 0, nil
+    if not isEnabled() then updateWindowBadge() if onDone then onDone() end return end
+    local baseDir = DATA_DIR .. "/" .. GAME .. "/" .. prefs.locale
+    local meta = readJsonFile(baseDir .. "/meta.json")
+    if not meta then if onDone then onDone() end return end
+    local blacklist = {}
+    for _, w in ipairs(meta.glossary_blacklist or {}) do blacklist[w] = true end
+    local loadOrder = meta.load_order or { "tags.json", "ui.json", "stats.json", "items.json", "gems.json", "passives.json", "uniques.json", "monsters.json" }
+    asyncLoadTask = { baseDir = baseDir, blacklist = blacklist, loadOrder = loadOrder, idx = 1, onProgress = onProgress, onDone = onDone }
+end
+
+local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage, onComplete)
+    local script = [[
+        local url, zipPath, destDir, proto, proxy, noSSL = ...
+        local curl = require("lcurl.safe")
+        local easy, f = curl.easy(), io.open(zipPath, "wb")
+        if not f then return false, "Open failed" end
+        easy:setopt_url(url)
+        easy:setopt(curl.OPT_USERAGENT, "PathOfBuilding-Mac")
+        easy:setopt(curl.OPT_FOLLOWLOCATION, 1)
+        easy:setopt(curl.OPT_NOPROGRESS, 0)
+        if proto then easy:setopt(curl.OPT_IPRESOLVE, proto) end
+        if proxy then easy:setopt(curl.OPT_PROXY, proxy) end
+        if noSSL then easy:setopt(curl.OPT_SSL_VERIFYPEER, 0) easy:setopt(curl.OPT_SSL_VERIFYHOST, 0) end
+        local lp, lb = -1, 0
+        easy:setopt_progressfunction(function(a, b, c)
+            local tot, now = (type(a) == "number" and a or b), (type(a) == "number" and b or c)
+            if tot and tot > 0 and now and now > 0 then
+                local pct = math.min(100, math.floor((now / tot) * 100))
+                if pct ~= lp then lp = pct PobToolsDownloadProgress(now, tot) end
+            elseif now and now > 0 and (now - lb) >= 262144 then lb = now PobToolsDownloadProgress(now, 0) end
+            return true
+        end)
+        easy:setopt_writefunction(function(d) f:write(d) return true end)
+        local _, err = easy:perform()
+        local code = easy:getinfo(curl.INFO_RESPONSE_CODE)
+        easy:close() f:close()
+        if err then os.remove(zipPath) return false, err:msg()
+        elseif code ~= 200 then os.remove(zipPath) return false, "HTTP " .. tostring(code) end
+        PobToolsDownloadStage("Extracting language pack...")
+        local okExec = os.execute(string.format('unzip -oq %q -d %q', zipPath, destDir))
+        os.remove(zipPath)
+        if okExec == 0 or okExec == true then return true end
+        return false, "Failed to extract zip"
+    ]]
+    _G.PobToolsDownloadProgress = function(now, tot)
+        if not onProgress then return end
+        if tot and tot > 0 then
+            local pct = math.min(100, math.floor((now / tot) * 100))
+            onProgress(string.format("%d%% (%.1f / %.1f MB)", pct, now / 1048576, tot / 1048576), pct)
+        else onProgress(string.format("%.1f MB", now / 1048576), nil) end
+    end
+    _G.PobToolsDownloadStage = function(st) if onStage then onStage(st) end end
+    local id = type(LaunchSubScript) == "function" and LaunchSubScript(script, "", "ConPrintf,PobToolsDownloadProgress,PobToolsDownloadStage", url, zipPath, destDir, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false)
+    if id and type(launch.RegisterSubScript) == "function" then
+        launch:RegisterSubScript(id, function(ok, e) _G.PobToolsDownloadProgress = nil _G.PobToolsDownloadStage = nil if onComplete then onComplete(ok, e) end end)
+    else
+        _G.PobToolsDownloadProgress = nil _G.PobToolsDownloadStage = nil
+        launch:DownloadPage(url, function(res, e)
+            if e or type(res) ~= "table" or type(res.body) ~= "string" or #res.body < 1024 then if onComplete then onComplete(false, e or "Incomplete") end return end
+            local zf = io.open(zipPath, "wb")
+            if not zf then if onComplete then onComplete(false, "Write failed") end return end
+            zf:write(res.body) zf:close()
+            if onStage then onStage("Extracting language pack...") end
+            local ok = extractZip(zipPath, destDir) os.remove(zipPath)
+            if onComplete then onComplete(ok, ok and nil or "Extract failed") end
+        end)
+    end
+end
+-- Download and extract the specified language pack version if newer than local.
+local function installZipFromUrl(num, targetLocale, silentIfUpToDate)
+    local n = tonumber(num) or DEFAULT_DATA_NUM
+    local tag = "data-" .. tostring(n)
+    local zipName = "PobTools-DataV2-" .. tostring(n) .. ".zip"
+    local zipUrl = getReleaseAssetUrl(tag, zipName)
+    local label = getLocaleLabel(targetLocale)
+    local localNum = tonumber(prefs.data_num) or 0
+
+    if localNum >= n and hasLocaleData(targetLocale) then
+        isDownloadingPack = false
+        if not silentIfUpToDate then
+            prefs.locale = targetLocale
+            prefs.last_active_locale = targetLocale
+            savePrefs()
+            loadDictionaries()
+            showNoticePopup("Language Switched",
+                string.format("Switched to ^7%s (%s)^7 (version ^7%s^7 is up to date).\n\nPress ^7F2^7 to switch, ^7F3^7 to check updates.",
+                    label, targetLocale, tag))
+        end
+        return
+    end
+
+    if not silentIfUpToDate then
+        showNoticePopup("Downloading Language Pack",
+            string.format("Downloading ^7%s^7 for ^7%s (%s)^7...\n\nPlease wait a few seconds.",
+                zipName, label, targetLocale), true)
+    end
+    local tmpZip = I18N_DIR .. "/" .. zipName
+    downloadAndExtractInBg(zipUrl, tmpZip, I18N_DIR, function(txt, pct)
+        if silentIfUpToDate then return end
+        if type(SetWindowTitle) == "function" then SetWindowTitle("Path of Building - Downloading (" .. (pct and (pct .. "%") or txt) .. ")") end
+        updateNoticePopupMsg("^7" .. txt .. "^7")
+    end, function(stageTxt)
+        if not silentIfUpToDate then updateNoticePopupMsg("^7" .. stageTxt .. "^7") end
+    end, function(ok, dlErr)
+        isDownloadingPack = false
+        if not ok then
+            updateWindowBadge()
+            if not silentIfUpToDate then showNoticePopup("Download Failed", "Failed to download " .. zipName .. ":\n" .. tostring(dlErr or "Unknown error")) end
+            return
+        end
+        prefs.data_num = n
+        prefs.locale = targetLocale
+        prefs.last_active_locale = targetLocale
+        savePrefs()
+        loadDictionariesAsync(function(fn, idx, total)
+            if not silentIfUpToDate then updateNoticePopupMsg(string.format("^7Loading %s (%d/%d)...^7", fn, idx, total)) end
+        end, function()
+            if not silentIfUpToDate then
+                showNoticePopup("Language Pack Ready",
+                    string.format("Installed ^7%s^7 and switched to ^7%s (%s)^7.\n\nPress ^7F2^7 to switch languages, ^7F3^7 to check updates.",
+                        tag, label, targetLocale))
+            end
+        end)
+    end)
+end
+
+-- Query GitHub Releases for the highest `data-<num>` tag and install/update the pack.
 local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate)
     if isDownloadingPack then
         showNoticePopup("Language Pack", "Language pack download is already in progress, please wait...")
@@ -308,62 +499,38 @@ local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate)
         return
     end
 
-    local tag = "data-28"
-    local zipName = "PobTools-DataV2-28.zip"
-    local zipUrl = "https://github.com" .. tag .. "/" .. zipName
-    local label = getLocaleLabel(targetLocale)
-
-    if tag == prefs.data_tag and hasLocaleData(targetLocale) then
-        if not silentIfUpToDate then
-            prefs.locale = targetLocale
-            prefs.last_active_locale = targetLocale
-            savePrefs()
-            loadDictionaries()
-            showNoticePopup("Language Switched",
-                string.format("Switched language to ^7%s (%s)^7.\n\nPress ^7F2^7 anytime to cycle languages.",
-                    label, targetLocale))
-        end
-        return
-    end
-
     isDownloadingPack = true
+    local label = getLocaleLabel(targetLocale)
     if not silentIfUpToDate then
-        showNoticePopup("Downloading Language Pack",
-            string.format("Downloading language pack ^7%s^7 for ^7%s (%s)^7...\n\nPlease wait a few seconds.",
-                zipName, label, targetLocale))
+        showNoticePopup("Checking Language Pack",
+            string.format("Checking latest language pack version for ^7%s (%s)^7...", label, targetLocale))
     end
 
-    launch:DownloadPage(zipUrl, function(dlRes, dlErr)
-        isDownloadingPack = false
-        if dlErr or type(dlRes) ~= "table" or type(dlRes.body) ~= "string" or #dlRes.body < 1024 then
-            showNoticePopup("Download Failed",
-                "Failed to download " .. zipName .. ":\n" .. tostring(dlErr or "Incomplete file"))
-            return
-        end
-
-        local tmpZip = I18N_DIR .. "/" .. zipName
-        local zf = io.open(tmpZip, "wb")
-        if not zf then
-            showNoticePopup("Install Failed", "Unable to write temporary file: " .. tmpZip)
-            return
-        end
-        zf:write(dlRes.body)
-        zf:close()
-
-        if extractZip(tmpZip, I18N_DIR) then
-            os.remove(tmpZip)
-            prefs.data_tag = tag
-            prefs.locale = targetLocale
-            prefs.last_active_locale = targetLocale
-            savePrefs()
-            loadDictionaries()
-            showNoticePopup("Language Pack Ready",
-                string.format("Installed ^7%s^7 and switched to ^7%s (%s)^7.\n\nPress ^7F2^7 anytime to switch languages.",
-                    tag, label, targetLocale))
-        else
-            showNoticePopup("Extract Failed", "Failed to extract " .. zipName)
-        end
-    end)
+    launch:DownloadPage(
+        getReleasesApiUrl(),
+        function(response, errMsg)
+            local latestNum = DEFAULT_DATA_NUM
+            if not errMsg and type(response) == "table" and type(response.body) == "string" then
+                local ok, releases = pcall(dkjson.decode, response.body)
+                if ok and type(releases) == "table" then
+                    local maxFound = 0
+                    for _, rel in ipairs(releases) do
+                        local numStr = type(rel.tag_name) == "string" and rel.tag_name:match("^data%-(%d+)$")
+                        local num = numStr and tonumber(numStr)
+                        if num and num > maxFound then
+                            maxFound = num
+                        end
+                    end
+                    if maxFound > 0 then
+                        latestNum = maxFound
+                    end
+                end
+            end
+            log("Resolved latest language pack number: " .. tostring(latestNum))
+            installZipFromUrl(latestNum, targetLocale, silentIfUpToDate)
+        end,
+        { header = "User-Agent: PathOfBuilding-Mac" }
+    )
 end
 
 local function lookupRaw(english)
@@ -446,7 +613,7 @@ function PobToolsSetLocale(loc)
         prefs.last_active_locale = loc
         savePrefs()
         loadDictionaries()
-        downloadAndSwitchLocale(loc, true)
+        showNoticePopup("Language Switched", string.format("Switched to ^7%s (%s)^7.\n\nPress ^7F2^7 to switch, ^7F3^7 to check updates.", getLocaleLabel(loc), loc))
     else
         downloadAndSwitchLocale(loc, false)
     end
@@ -569,31 +736,20 @@ do
     end
 end
 
-do
-    if type(SetCallback) == "function" then
-        local origSetCallback = SetCallback
-        SetCallback = function(name, func, ...)
-            if name == "OnKeyDown" and type(func) == "function" then
-                local origHandler = func
-                func = function(key, doubleClick, ...)
-                    local isCtrlOrCmd = type(IsKeyDown) == "function" and (IsKeyDown("CTRL") or IsKeyDown("CMD"))
-                    if key == "F2" or ((key == "l" or key == "L") and isCtrlOrCmd) then
-                        PobToolsCycleLocale()
-                        return
-                    elseif key == "F3" then
-                        if isEnabled() then
-                            downloadAndSwitchLocale(prefs.locale, false)
-                        else
-                            showNoticePopup("Language Pack", "Currently in English mode. Press F2 to switch and download a language pack.")
-                        end
-                        return
-                    end
-                    return origHandler(key, doubleClick, ...)
-                end
-            end
-            return origSetCallback(name, func, ...)
+local function handleI18nHotkey(key)
+    local isCtrlOrCmd = type(IsKeyDown) == "function" and (IsKeyDown("CTRL") or (pcall(IsKeyDown, "LMETA") and IsKeyDown("LMETA")) or (pcall(IsKeyDown, "RMETA") and IsKeyDown("RMETA")))
+    if key == "F2" or ((key == "l" or key == "L") and isCtrlOrCmd) then
+        PobToolsCycleLocale()
+        return true
+    elseif key == "F3" then
+        if isEnabled() then
+            downloadAndSwitchLocale(prefs.locale, false)
+        else
+            showNoticePopup("Language Pack", "Currently in English mode. Press F2 to switch and download a language pack.")
         end
+        return true
     end
+    return false
 end
 
 if isEnabled() then
@@ -603,21 +759,36 @@ end
 local M = {}
 
 function M.onAfterLaunch()
-    local chunk, err = loadfile("i18n/poecharm_inject.lua")
-    if chunk then
-        local ok, runErr = pcall(chunk)
-        if not ok then log("poecharm_inject.lua runtime error: " .. tostring(runErr)) end
-    else
-        log("poecharm_inject.lua not loaded: " .. tostring(err))
-    end
+    if type(launch) == "table" then
+        if type(launch.OnFrame) == "function" then local origOnFrame = launch.OnFrame launch.OnFrame = function(self, ...) stepAsyncLoad() return origOnFrame(self, ...) end end
+        if type(launch.OnKeyDown) == "function" then
+            local origOnKeyDown = launch.OnKeyDown
+            launch.OnKeyDown = function(self, key, doubleClick, ...)
+                if handleI18nHotkey(key) then
+                    return
+                end
+                return origOnKeyDown(self, key, doubleClick, ...)
+            end
+            log("Hooked launch.OnKeyDown successfully")
+        end
 
-    if type(launch) == "table" and type(launch.OnInit) == "function" then
-        local origOnInit = launch.OnInit
-        launch.OnInit = function(self, ...)
-            origOnInit(self, ...)
-            updateWindowBadge()
-            if isEnabled() then
-                downloadAndSwitchLocale(prefs.locale, hasLocaleData(prefs.locale))
+        if type(launch.OnInit) == "function" then
+            local origOnInit = launch.OnInit
+            launch.OnInit = function(self, ...)
+                origOnInit(self, ...)
+
+                local chunk, err = loadfile("i18n/poecharm_inject.lua")
+                if chunk then
+                    local ok, runErr = pcall(chunk)
+                    if not ok then log("poecharm_inject.lua runtime error: " .. tostring(runErr)) end
+                else
+                    log("poecharm_inject.lua not loaded: " .. tostring(err))
+                end
+
+                updateWindowBadge()
+                if isEnabled() then
+                    downloadAndSwitchLocale(prefs.locale, hasLocaleData(prefs.locale))
+                end
             end
         end
     end

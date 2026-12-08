@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (2026-12-08)
+
+- **Multi-language & CJK/Hangul Support**: Added built-in localization (`简体中文`, `繁體中文`, `한국어`, and `English`) with dynamic CoreText glyph fallback rendering in `SimpleGraphic` and automatic language pack downloads from `PobTools-zh`
+- **Localization Hotkeys & Live Diagnostics**:
+  - `F2` (or `Ctrl+L` / `Cmd+L`) to cycle languages with background streaming download and single-line progress indicator
+  - `F3` to check and install language pack updates on demand
+  - `F4` to log real-time process CPU usage, peak RSS/Lua memory, and translation cache hit counts
+- **macOS Native & Third-Party IME Support**: Added Objective-C FFI bridge on `GLFWContentView` (`insertText:replacementRange:`) so Chinese, Korean, and Japanese IME input works directly in search boxes, alongside clipboard reverse-translation on paste
+- **Runtime & Bundle Size Optimizations**:
+  - Added background passive tree translation cache pre-warming, zero-allocation `DrawString` wrappers, and isolated `displayCache`/`lookupCache`/`idCache` tables for instant search responsiveness
+  - Reduced `.dmg` installer sizes by ~60% (to ~200 MB) via relative symlink deduplication of identical `TreeData` assets, configurable legacy tree pruning (`--keep-trees=2`), and Apple `ULFO` (LZFSE) DMG compression
+- **Unified Local & CI Build Tooling (`build-local.sh`)**:
+  - Added `--list-versions`, `--upgrade[=<version>]`, `--sync-i18n`, `--keep-trees=<N>`, and `--clean` CLI options
+  - Unified `.github/workflows` (`_build.yml` and `update-submodules.yml`) to share `build-local.sh` and automatically sync upstream `PobTools-zh` injection scripts (`poecharm_inject.lua`, `inject_poe1.lua`, `inject_poe2.lua`)
+  - Extracted `SimpleGraphic` macOS modifications into a clean, CRLF-preserving patch (`macos/patches/simplegraphic-macos.patch`)
+
 ## mac-v0.1.4 (2026-08-31)
 
 - Update LuaJIT to the 2026-07-20 v2.1 head (matches upstream SimpleGraphic), adding the compound

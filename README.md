@@ -6,14 +6,23 @@ Unofficial macOS port of Path of Building, an offline build planner for Path of 
 
 * Faithful port of Path of Building to macOS, with a focus on performance and user experience
 * Supports both PoE 1 and PoE 2
-* Native Apple Silicon (M1, M2 etc.) support
+* Native Apple Silicon (`arm64`) and Intel (`x86_64`) support
+* Built-in multi-language localization (`简体中文`, `繁體中文`, `한국어`, `English`) with native macOS IME support
 * Uses same engine as Windows (SimpleGraphic), with Metal backend via ANGLE
 * Supports in-app updates (will update to latest version of the official PoB Lua core, i.e. passive tree etc.). The app itself is not auto-updated, but it notifies you when a new release is available.
 
 ## System requirements
 
 * macOS 11 (Big Sur) or later
-* Apple Silicon (M1+), Intel-based Macs are not supported
+* Apple Silicon (`arm64`) or Intel (`x86_64`) Mac
+
+## Localization & Shortcuts
+
+Press **`F2`** (or **`Ctrl+L`** / **`Cmd+L`**) inside the app to cycle between **English**, **简体中文**, **繁體中文**, and **한국어**. On first switch, the matching language pack is automatically downloaded and cached in your user Application Support directory.
+
+* **`F2` / `Ctrl+L` / `Cmd+L`**: Switch UI & item/passive tree language
+* **`F3`**: Check for and install the latest language pack update
+* **`F4`**: Print real-time CPU%, memory usage, and translation cache diagnostics to the console (`~`)
 
 ## Download
 

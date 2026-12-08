@@ -34,6 +34,7 @@ DO_CLEAN=0
 DO_UPGRADE=0
 DO_LIST=0
 DO_SYNC_I18N=0
+EXPLICIT_TARGET=0
 UPGRADE_REF=""
 KEEP_TREES="${POB_KEEP_TREES:-2}"
 
@@ -46,7 +47,7 @@ for arg in "$@"; do
         --keep-trees=*) KEEP_TREES="${arg#--keep-trees=}" ;;
         --upgrade) DO_UPGRADE=1 ;;
         --upgrade=*) DO_UPGRADE=1; UPGRADE_REF="${arg#--upgrade=}" ;;
-        poe1|poe2|all) TARGET_GAME="$arg" ;;
+        poe1|poe2|all) TARGET_GAME="$arg"; EXPLICIT_TARGET=1 ;;
         x86_64|arm64) TARGET_ARCH="$arg" ;;
         *) echo "Unsupported argument: $arg (run '$0 --help' for usage)"; exit 1 ;;
     esac
@@ -120,11 +121,14 @@ upgrade_submodule() {
         [[ -n "$target_ref" ]] || { echo "Error: Failed to resolve latest release for ${repo}"; exit 1; }
     fi
     echo ">>> Upgrading ${sub_dir} to ${target_ref}..."
-    if git -C "$sub_dir" fetch --force --depth=1 origin "refs/tags/${target_ref}:refs/tags/${target_ref}" 2>/dev/null; then
-        git -C "$sub_dir" checkout --force "refs/tags/${target_ref}"
-    elif git -C "$sub_dir" fetch --force --depth=1 origin "refs/tags/v${target_ref#v}:refs/tags/v${target_ref#v}" 2>/dev/null; then
-        git -C "$sub_dir" checkout --force "refs/tags/v${target_ref#v}"
-    else
+    local fetched=0
+    for tag in "$target_ref" "v${target_ref#v}"; do
+        if git -C "$sub_dir" fetch --force --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}" 2>/dev/null; then
+            git -C "$sub_dir" checkout --force "refs/tags/${tag}"
+            fetched=1; break
+        fi
+    done
+    if (( ! fetched )); then
         git -C "$sub_dir" fetch --force --depth=1 origin "${target_ref}"
         git -C "$sub_dir" checkout --force FETCH_HEAD
     fi
@@ -170,61 +174,44 @@ build_variant() {
     local resolved_ver
     resolved_ver=$(defaults read "${PWD}/${app_path}/Contents/Info.plist" CFBundleShortVersionString)
     [[ -n "${GITHUB_ENV:-}" ]] && echo "POB_VERSION=${resolved_ver}" >> "$GITHUB_ENV"
-    # Optionally prune legacy TreeData versions inside .app bundle (never touches upstream submodules)
-    if (( KEEP_TREES > 0 )); then
-        python3 -c '
-import pathlib, re, shutil, sys
+    # Prune legacy TreeData versions (optional) and deduplicate identical assets via relative symlinks
+    python3 -c '
+import hashlib, os, pathlib, re, shutil, sys
 
-app = pathlib.Path(sys.argv[1])
-keep_n = int(sys.argv[2])
-src_dir = app / "Contents/Resources/src"
-gv_file = src_dir / "GameVersions.lua"
-tree_root = src_dir / "TreeData"
+app, keep_n = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+res_dir = app / "Contents/Resources"
+src_dir, gv_file, tree_root = res_dir / "src", res_dir / "src/GameVersions.lua", res_dir / "src/TreeData"
 
-if gv_file.exists() and tree_root.exists():
+if keep_n > 0 and gv_file.exists() and tree_root.exists():
     gv = gv_file.read_text(encoding="utf-8")
     m = re.search(r"treeVersionList\s*=\s*\{(.*?)\}", gv, flags=re.DOTALL)
     if m:
         all_vers = [v for v in re.findall(r"\"([^\"]+)\"", m.group(1)) if (tree_root / v).is_dir()]
-        # Group by major_minor prefix (e.g. "3_27" from "3_27_ruthless", or "0_5")
-        majors = []
-        for v in all_vers:
-            base = "_".join(v.split("_")[:2])
-            if base not in majors:
-                majors.append(base)
+        majors = list(dict.fromkeys("_".join(v.split("_")[:2]) for v in all_vers))
         keep_majors = set(majors[-keep_n:])
         kept_vers = [v for v in all_vers if "_".join(v.split("_")[:2]) in keep_majors]
-        new_list = "treeVersionList = { " + ", ".join(f"\"{v}\"" for v in kept_vers) + " }"
-        gv = gv[:m.start()] + new_list + gv[m.end():]
-        # Update defaultTreeVersion safely to index 1
+        gv = gv[:m.start()] + "treeVersionList = { " + ", ".join(f"\"{v}\"" for v in kept_vers) + " }" + gv[m.end():]
         gv = re.sub(r"defaultTreeVersion\s*=\s*treeVersionList\[\d+\]", "defaultTreeVersion = treeVersionList[1]", gv)
         gv_file.write_text(gv, encoding="utf-8")
-
-        removed_dirs, freed = 0, 0
+        removed, freed = 0, 0
         for d in tree_root.iterdir():
             if d.is_dir() and d.name not in kept_vers:
                 freed += sum(f.stat().st_size for f in d.rglob("*") if f.is_file() and not f.is_symlink())
-                shutil.rmtree(d)
-                removed_dirs += 1
-        print(f"Kept latest {keep_n} tree eras ({sorted(keep_majors)}); pruned {removed_dirs} legacy dirs ({freed/1048576:.1f} MB freed)")
-' "$app_path" "$KEEP_TREES"
-    fi
+                shutil.rmtree(d); removed += 1
+        print(f"Kept latest {keep_n} tree eras ({sorted(keep_majors)}); pruned {removed} legacy dirs ({freed/1048576:.1f} MB freed)")
 
-    # Deduplicate identical assets across TreeData versions via hardlinks
-    python3 -c '
-import hashlib, os, pathlib, sys
 hashes, saved, count = {}, 0, 0
-for f in sorted((pathlib.Path(sys.argv[1]) / "Contents/Resources").rglob("*")):
+for f in sorted(res_dir.rglob("*")):
     if f.is_file() and not f.is_symlink() and f.stat().st_size >= 4096:
         h = hashlib.sha256(f.read_bytes()).hexdigest()
         if h in hashes and f.resolve() != hashes[h].resolve():
             saved += f.stat().st_size; count += 1
-            rel_target = os.path.relpath(hashes[h], start=f.parent)
-            f.unlink(); os.symlink(rel_target, f)
+            rel = os.path.relpath(hashes[h], start=f.parent)
+            f.unlink(); os.symlink(rel, f)
         else:
             hashes[h] = f
 print(f"Deduplicated {count} files ({saved / 1048576:.1f} MB saved)")
-' "$app_path"
+' "$app_path" "$KEEP_TREES"
 
     macos/sign.sh "$app_path"
     codesign --verify --deep --strict --verbose=2 "$app_path"
@@ -243,11 +230,7 @@ EXISTING_CACERT=$(find build -name "cacert.pem" 2>/dev/null | head -n 1 || true)
 
 if (( DO_SYNC_I18N )); then
     sync_i18n_inject
-    has_explicit_target=0
-    for arg in "$@"; do
-        [[ "$arg" == "poe1" || "$arg" == "poe2" || "$arg" == "all" ]] && has_explicit_target=1
-    done
-    (( has_explicit_target )) || exit 0
+    (( EXPLICIT_TARGET )) || exit 0
 fi
 
 [[ "$TARGET_GAME" == "poe1" || "$TARGET_GAME" == "all" ]] && \

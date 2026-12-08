@@ -316,10 +316,20 @@ xml.ParseXML = function(...) return filterPoBVersion(origParseXML(...)) end
     end
 end
 
+-- Initialize non-invasive i18n multi-language bridge (zh-rCN / zh-rTW / ko-KR / en).
+local _i18n_ok, _i18n_bridge = pcall(dofile, "i18n/mac_i18n.lua")
+if not _i18n_ok and type(ConPrintf) == "function" then
+    ConPrintf("[PoB-i18n] FAILED to load i18n/mac_i18n.lua: %s", tostring(_i18n_bridge))
+end
+
 -- Hand off to upstream Launch.lua. cwd at this point is src/ (set by the
 -- launcher → sys_main → SetWorkDir from our entry script's path), so a
 -- relative dofile resolves correctly.
 dofile("Launch.lua")
+
+if _i18n_ok and type(_i18n_bridge) == "table" and type(_i18n_bridge.onAfterLaunch) == "function" then
+    pcall(_i18n_bridge.onAfterLaunch)
+end
 
 -- Mac app update notifier.
 --

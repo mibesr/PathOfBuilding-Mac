@@ -187,6 +187,19 @@ static std::optional<fs::path> RelocateRuntime(const fs::path& bundleSrc)
         }
     }
 
+    // Always refresh i18n/ directory from the bundle so local changes take effect
+    // without requiring a POB_BUNDLE_VERSION bump or deleting Application Support.
+    const fs::path i18nSrc = bundleSrc / "i18n";
+    const fs::path i18nDst = appSrc    / "i18n";
+    if (fs::exists(i18nSrc)) {
+        fs::remove_all(i18nDst, ec);
+        fs::copy(i18nSrc, i18nDst, fs::copy_options::recursive, ec);
+        if (ec) {
+            std::fprintf(stderr, "RelocateRuntime: refresh i18n/ failed: %s\n",
+                ec.message().c_str());
+        }
+    }
+
     return root;
 }
 

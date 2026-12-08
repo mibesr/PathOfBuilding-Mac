@@ -375,3 +375,36 @@ else()
         "The .app will be built without an embedded Lua tree. Did you "
         "forget 'git submodule update --init --recursive'?")
 endif()
+
+# ----- Optional Non-Invasive Multi-Language (i18n) Support -----
+# Bundles macos/i18n/mac_i18n.lua + lightweight Lua injection scripts (~80 KB)
+# from Hsiung-Shao/PobTools-zh and replaces bundled Latin-only fonts with a
+# macOS system CJK+Hangul font so zh-rCN, zh-rTW, and ko-KR render cleanly.
+option(POB_ENABLE_I18N "Bundle multi-language (zh-rCN / zh-rTW / ko-KR) support" ON)
+if (POB_ENABLE_I18N)
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/macos/i18n"
+        DESTINATION "${POB_RES_DEST}/src"
+    )
+
+    # Replace Latin-only SimpleGraphic fonts with a system font covering CJK + Hangul
+    install(CODE "
+        set(_fonts_dir [=[${CMAKE_INSTALL_PREFIX}/${POB_RES_DEST}/SimpleGraphic/Fonts]=])
+        set(_sys_font \"\")
+        foreach(_cand IN ITEMS
+            \"/System/Library/Fonts/AppleSDGothicNeo.ttc\"
+            \"/System/Library/Fonts/PingFang.ttc\"
+            \"/System/Library/Fonts/STHeiti Medium.ttc\")
+            if (EXISTS \"\${_cand}\")
+                set(_sys_font \"\${_cand}\")
+                break()
+            endif()
+        endforeach()
+        if (NOT _sys_font STREQUAL \"\" AND EXISTS \"\${_fonts_dir}\")
+            file(GLOB _ttf_files \"\${_fonts_dir}/*.ttf\" \"\${_fonts_dir}/*.otf\")
+            foreach(_f IN LISTS _ttf_files)
+                file(COPY_FILE \"\${_sys_font}\" \"\${_f}\")
+            endforeach()
+            message(STATUS \"Replaced bundled fonts with CJK/Hangul system font: \${_sys_font}\")
+        endif()
+    ")
+endif()

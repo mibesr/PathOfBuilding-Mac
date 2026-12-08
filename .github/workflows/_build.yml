@@ -93,7 +93,7 @@ jobs:
           POB_MAC_VERSION: ${{ inputs.mac_version }}
           POB_KEEP_TREES: "2"
           CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
-          CODESIGN_IDENTITY: ${{ inputs.is_release && secrets.MACOS_CERT_P12_BASE64 != '' && 'Developer ID Application: Steven Schmid (7TVVHXAFFG)' || '' }}
+          CODESIGN_IDENTITY: "${{ inputs.is_release && secrets.MACOS_CERT_P12_BASE64 != '' && 'Developer ID Application: Steven Schmid (7TVVHXAFFG)' || '' }}"
         run: ./build-local.sh "${{ matrix.app.id }}" "${{ matrix.arch.name }}"
 
       - name: Notarize and staple

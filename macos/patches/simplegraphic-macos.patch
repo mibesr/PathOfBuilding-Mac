@@ -1,0 +1,191 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1ed9b08..ef141cf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -181,8 +181,8 @@ add_library(imgui STATIC
+     dep/imgui/misc/cpp/imgui_stdlib.h
+ )
+ 
+-if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+-    # On Linux: use system GLES3 via EGL (same context as engine/glad), not ANGLE.
++if (CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin")
++    # On Linux/macOS: use system GLES3 via EGL (same context as engine/glad), not ANGLE.
+     # IMGUI_IMPL_OPENGL_ES3 uses <GLES3/gl3.h> declarations resolved through glad at link time.
+     target_compile_definitions(imgui PUBLIC "IMGUI_IMPL_OPENGL_ES3")
+ else()
+@@ -195,8 +195,8 @@ target_include_directories(imgui PUBLIC
+     dep/imgui/misc/cpp
+ )
+ 
+-if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+-    target_link_libraries(imgui PUBLIC glfw GLESv2)
++if (CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin")
++    target_link_libraries(imgui PUBLIC glfw unofficial::angle::libGLESv2)
+ else()
+     target_link_libraries(imgui PUBLIC unofficial::angle::libGLESv2 glfw)
+ endif()
+diff --git a/engine/render/r_font.cpp b/engine/render/r_font.cpp
+index da99db8..2022d5e 100644
+--- a/engine/render/r_font.cpp
++++ b/engine/render/r_font.cpp
+@@ -5,6 +5,9 @@
+ //
+ 
+ #include "r_local.h"
++#ifdef __APPLE__
++#include "mac_coretext_font.h"
++#endif
+ 
+ #include <algorithm>
+ #include <fmt/format.h>
+@@ -159,6 +162,14 @@ int r_font_c::StringWidthInternal(f_fontHeight_s* fh, std::u32string_view str, i
+ 			idx += escLen;
+ 		}
+ 		else if (ch >= (unsigned)fh->numGlyph) {
++#ifdef __APPLE__
++			if (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, ch)) {
++				width += mg->advance;
++				width = std::ceil(width);
++				++idx;
++				continue;
++			}
++#endif
+ 			auto tofu = BuildTofuString(ch);
+ 			for (auto cp : tofu) {
+ 				width += measureCodepoint(tofuFont.fh, cp);
+@@ -223,6 +234,17 @@ size_t r_font_c::StringCursorInternal(f_fontHeight_s* fh, std::u32string_view st
+ 			I += escLen;
+ 		}
+ 		else if (*I >= (unsigned)fh->numGlyph) {
++#ifdef __APPLE__
++			if (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, *I)) {
++				x += mg->advance;
++				x = std::ceil(x);
++				if (curX <= x) {
++					return std::distance(str.begin(), I);
++				}
++				++I;
++				continue;
++			}
++#endif
+ 			auto tofu = BuildTofuString(*I);
+ 			for (auto cp : tofu) {
+ 				x += measureCodepoint(tofuFont.fh, cp);
+@@ -401,9 +423,29 @@ void r_font_c::DrawTextLine(scp_t pos, int align, int height, col4_t col, std::u
+ 
+ 	// Render the string
+ 	for (auto tail = str; !tail.empty();) {
+-		// Draw unprintable characters as tofu placeholders
++		// Draw unprintable characters via macOS CoreText or tofu placeholders
+ 		auto ch = tail[0];
+ 		if (ch >= (unsigned)fh->numGlyph) {
++#ifdef __APPLE__
++			if (auto* mg = MacCoreTextGlyphCache::Instance().GetGlyph(renderer, height, ch)) {
++				if (curTex != mg->tex) {
++					curTex = mg->tex;
++					renderer->curLayer->Bind(mg->tex);
++				}
++				if (x + mg->width >= 0 && x < renderer->VirtualScreenWidth()) {
++					renderer->curLayer->Quad(
++						0.0f, 0.0f, x, y,
++						1.0f, 0.0f, x + mg->width, y,
++						1.0f, 1.0f, x + mg->width, y + mg->height,
++						0.0f, 1.0f, x, y + mg->height
++					);
++				}
++				x += mg->advance;
++				x = std::ceil(x);
++				tail = tail.substr(1);
++				continue;
++			}
++#endif
+ 			auto tofu = BuildTofuString(ch);
+ 			for (auto ch : tofu) {
+ 				drawCodepoint(tofuFont.fh, tofuFont.fh->height, 1.0f, tofuFont.yPad, ch);
+diff --git a/engine/render/r_texture.cpp b/engine/render/r_texture.cpp
+index 05379bd..5f6f3aa 100644
+--- a/engine/render/r_texture.cpp
++++ b/engine/render/r_texture.cpp
+@@ -308,12 +308,12 @@ r_tex_c::r_tex_c(r_ITexManager* manager, std::string_view fileName, int flags)
+ 	}
+ }
+ 
+-r_tex_c::r_tex_c(r_ITexManager* manager, std::unique_ptr<image_c> img, int flags)
++r_tex_c::r_tex_c(r_ITexManager* manager, std::unique_ptr<image_c> inImg, int flags)
+ {
+ 	Init(manager, {}, flags);
+ 
+ 	// Direct upload
+-	img = BuildMipSet(std::move(img));
++	this->img = BuildMipSet(std::move(inImg));
+ 	PerformUpload(this);
+ }
+ 
+diff --git a/engine/system/win/sys_video.cpp b/engine/system/win/sys_video.cpp
+index 0bde076..ec1bf56 100644
+--- a/engine/system/win/sys_video.cpp
++++ b/engine/system/win/sys_video.cpp
+@@ -621,8 +621,8 @@ int sys_video_c::Apply(sys_vidSet_s* set)
+ 		glfwSetWindowContentScaleCallback(wnd, [](GLFWwindow* wnd, float xScale, float yScale) {
+ 			auto sys = (sys_main_c*)glfwGetWindowUserPointer(wnd);
+ 			auto video = (sys_video_c*)sys->video;
+-			if (!video->ignoreDpiScale) {
+-				video->vid.dpiScale = xScale;
++			if (!video->ignoreDpiScale && video->vid.size[0] > 0) {
++				video->vid.dpiScale = (float)video->vid.fbSize[0] / (float)video->vid.size[0];
+ 			}
+ 			});
+ 
+@@ -638,6 +638,7 @@ int sys_video_c::Apply(sys_vidSet_s* set)
+ 		if (!!(cur.flags & VID_MAXIMIZE)) {
+ 			glfwMaximizeWindow(wnd);
+ 		}
++		glfwPollEvents();
+ 		glfwShowWindow(wnd);
+ 
+ 		// Clear early to avoid flash
+@@ -648,8 +649,8 @@ int sys_video_c::Apply(sys_vidSet_s* set)
+ 
+ 	glfwGetFramebufferSize(wnd, &vid.fbSize[0], &vid.fbSize[1]);
+ 	glfwGetWindowSize(wnd, &vid.size[0], &vid.size[1]);
+-	if (!ignoreDpiScale) {
+-		glfwGetWindowContentScale(wnd, &sys->video->vid.dpiScale, nullptr);
++	if (!ignoreDpiScale && vid.size[0] > 0) {
++		vid.dpiScale = (float)vid.fbSize[0] / (float)vid.size[0];
+ 	}
+ 
+ 	initialised = true;
+@@ -674,6 +675,7 @@ void sys_video_c::FramebufferSizeChanged(int width, int height)
+ 	if (!glfwGetWindowAttrib(wnd, GLFW_ICONIFIED)) {
+ 		vid.fbSize[0] = width;
+ 		vid.fbSize[1] = height;
++		if (!ignoreDpiScale && vid.size[0] > 0) vid.dpiScale = (float)vid.fbSize[0] / (float)vid.size[0];
+ 	}
+ }
+ 
+@@ -743,8 +792,10 @@ void sys_video_c::GetRelativeCursor(int& x, int& y)
+ 	// framebuffer pixels (vid.fbSize) — and the GetCursorPos Lua API
+ 	// later divides by dpiScale on the assumption that the value is
+ 	// already in pixels. Bring macOS in line by scaling here.
+-	xpos *= vid.dpiScale;
+-	ypos *= vid.dpiScale;
++	if (vid.size[0] > 0 && vid.size[1] > 0) {
++		xpos *= (double)vid.fbSize[0] / (double)vid.size[0];
++		ypos *= (double)vid.fbSize[1] / (double)vid.size[1];
++	}
+ #endif
+ 	x = (int)floor(xpos);
+ 	y = (int)floor(ypos);
+diff --git a/vcpkg.json b/vcpkg.json
+index a089202..23c62ae 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -5,7 +5,7 @@
+     "angle",
+     {
+       "name": "angle",
+-      "features": ["metal"],
++      "features": [],
+       "platform": "osx"
+     },
+     "curl",

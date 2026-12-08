@@ -35,7 +35,7 @@ DO_UPGRADE=0
 DO_LIST=0
 DO_SYNC_I18N=0
 UPGRADE_REF=""
-KEEP_TREES=0
+KEEP_TREES="${POB_KEEP_TREES:-2}"
 
 for arg in "$@"; do
     case "$arg" in
@@ -157,7 +157,7 @@ build_variant() {
 
     cmake -B "$build_dir" -U POB_BUNDLE_VERSION -DCMAKE_BUILD_TYPE=Release \
         -DPOB_LUA_TREE="${PWD}/${sub_dir}" \
-        -DPOB_MAC_VERSION="dev" \
+        -DPOB_MAC_VERSION="${POB_MAC_VERSION:-dev}" \
         -DPOB_BUNDLE_NAME="${bundle_name}" \
         -DPOB_BUNDLE_ID="${bundle_id}" \
         -DPOB_APP_SUPPORT_DIR="${app_support_dir}" \
@@ -169,6 +169,7 @@ build_variant() {
 
     local resolved_ver
     resolved_ver=$(defaults read "${PWD}/${app_path}/Contents/Info.plist" CFBundleShortVersionString)
+    [[ -n "${GITHUB_ENV:-}" ]] && echo "POB_VERSION=${resolved_ver}" >> "$GITHUB_ENV"
     # Optionally prune legacy TreeData versions inside .app bundle (never touches upstream submodules)
     if (( KEEP_TREES > 0 )); then
         python3 -c '

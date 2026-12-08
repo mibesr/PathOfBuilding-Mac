@@ -42,15 +42,20 @@ jobs:
             git -C PathOfBuilding-PoE2 checkout "$LATEST_POE2"
           fi
 
+      - name: Sync upstream PobTools-zh inject scripts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./build-local.sh --sync-i18n
+
       - name: Commit and push if updated
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@https://github.com"
 
-          if ! git diff --quiet PathOfBuilding PathOfBuilding-PoE2; then
+          if ! git diff --quiet PathOfBuilding PathOfBuilding-PoE2 macos/i18n; then
             POE1_VER=$(grep -oE 'number="[^"]+"' PathOfBuilding/manifest.xml | head -n 1 | cut -d'"' -f2)
             POE2_VER=$(grep -oE 'number="[^"]+"' PathOfBuilding-PoE2/manifest.xml | head -n 1 | cut -d'"' -f2)
-            git add PathOfBuilding PathOfBuilding-PoE2
+            git add PathOfBuilding PathOfBuilding-PoE2 macos/i18n
             git commit -m "chore(submodules): bump PoE1 to ${POE1_VER}, PoE2 to ${POE2_VER}"
             git push
           else

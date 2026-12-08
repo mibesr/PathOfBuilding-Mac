@@ -88,47 +88,13 @@ jobs:
       - name: Isolate from Homebrew
         run: echo "PKG_CONFIG_PATH=" >> $GITHUB_ENV
 
-      - name: Configure
-        run: >
-          cmake -B "build/${{ matrix.app.id }}/${{ matrix.arch.name }}" -DCMAKE_BUILD_TYPE=Release
-          -DPOB_LUA_TREE="${{ github.workspace }}/${{ matrix.app.lua_tree }}"
-          -DPOB_MAC_VERSION="${{ inputs.mac_version }}"
-          -DPOB_BUNDLE_NAME="${{ matrix.app.bundle_name }}"
-          -DPOB_BUNDLE_ID="${{ matrix.app.bundle_id }}"
-          -DPOB_APP_SUPPORT_DIR="${{ matrix.app.app_support_dir }}"
-          -DVCPKG_TARGET_TRIPLET=${{ matrix.arch.triplet }}
-          -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch.osx_arch }}
-
-      - name: Build
-        run: cmake --build "build/${{ matrix.app.id }}/${{ matrix.arch.name }}"
-
-      - name: Install
-        run: cmake --install "build/${{ matrix.app.id }}/${{ matrix.arch.name }}" --prefix "stage/${{ matrix.app.id }}/${{ matrix.arch.name }}"
-
-      - name: Read bundle version
-        run: |
-          VER=$(defaults read "${{ github.workspace }}/stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.bundle_name }}.app/Contents/Info.plist" CFBundleShortVersionString)
-          echo "Resolved version: $VER"
-          echo "POB_VERSION=$VER" >> $GITHUB_ENV
-
-      - name: Sign with Developer ID
-        if: inputs.is_release && env.CERT_P12_BASE64 != ''
+      - name: Build, prune, sign, and package DMG
         env:
+          POB_MAC_VERSION: ${{ inputs.mac_version }}
+          POB_KEEP_TREES: "2"
           CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
-          CODESIGN_IDENTITY: "Developer ID Application: Steven Schmid (7TVVHXAFFG)"
-        run: macos/sign.sh "stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.bundle_name }}.app"
-
-      - name: Ad-hoc sign
-        if: "!inputs.is_release || env.CERT_P12_BASE64 == ''"
-        env:
-          CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
-        run: macos/sign.sh "stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.bundle_name }}.app"
-
-      - name: Verify signature
-        run: codesign --verify --deep --strict --verbose=2 "stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.bundle_name }}.app"
-
-      - name: Package DMG
-        run: macos/make-dmg.sh "stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.bundle_name }}.app" "stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.dmg_name }}-${{ env.POB_VERSION }}-${{ matrix.arch.name }}.dmg"
+          CODESIGN_IDENTITY: ${{ inputs.is_release && secrets.MACOS_CERT_P12_BASE64 != '' && 'Developer ID Application: Steven Schmid (7TVVHXAFFG)' || '' }}
+        run: ./build-local.sh "${{ matrix.app.id }}" "${{ matrix.arch.name }}"
 
       - name: Notarize and staple
         if: inputs.is_release && env.CERT_P12_BASE64 != '' && env.APPLE_ID != ''

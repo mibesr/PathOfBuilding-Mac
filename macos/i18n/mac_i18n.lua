@@ -879,6 +879,40 @@ local function handleI18nHotkey(key)
     local mod = type(IsKeyDown) == "function" and (IsKeyDown("CTRL") or (pcall(IsKeyDown, "LMETA") and IsKeyDown("LMETA")) or (pcall(IsKeyDown, "RMETA") and IsKeyDown("RMETA")))
     if key == "F2" or ((key == "l" or key == "L") and mod) then PobToolsCycleLocale(); return true end
     if key == "F4" then
+        local cpuStr = "N/A"
+        local okFfi, ffi = pcall(require, "ffi")
+        if okFfi and ffi then
+            if not _G._pobRusageCdef then
+                _G._pobRusageCdef = true
+                pcall(ffi.cdef, [[
+                typedef struct { long tv_sec; int tv_usec; } pob_timeval;
+                typedef struct {
+                    pob_timeval ru_utime; pob_timeval ru_stime;
+                    long ru_maxrss; long ru_ixrss; long ru_idrss; long ru_isrss;
+                    long ru_minflt; long ru_majflt; long ru_nswap; long ru_inblock;
+                    long ru_oublock; long ru_msgsnd; long ru_msgrcv; long ru_nsignals;
+                    long ru_nvcsw; long ru_nivcsw;
+                } pob_rusage;
+                int getrusage(int who, pob_rusage *usage);
+                int gettimeofday(pob_timeval *tv, void *tz);
+            ]])
+            end
+            local ru, tv = ffi.new("pob_rusage"), ffi.new("pob_timeval")
+            if ffi.C.getrusage(0, ru) == 0 and ffi.C.gettimeofday(tv, nil) == 0 then
+                local cpuNow = tonumber(ru.ru_utime.tv_sec) + tonumber(ru.ru_utime.tv_usec) * 1e-6
+                             + tonumber(ru.ru_stime.tv_sec) + tonumber(ru.ru_stime.tv_usec) * 1e-6
+                local wallNow = tonumber(tv.tv_sec) + tonumber(tv.tv_usec) * 1e-6
+                local rssMB = tonumber(ru.ru_maxrss) / 1048576
+                local prev = _G._pobPerfSnap
+                if prev and (wallNow - prev.wall) > 0.05 then
+                    local pct = ((cpuNow - prev.cpu) / (wallNow - prev.wall)) * 100
+                    cpuStr = string.format("%.1f%% (PeakRSS: %.1f MB)", pct, rssMB)
+                else
+                    cpuStr = string.format("baseline set (PeakRSS: %.1f MB)", rssMB)
+                end
+                _G._pobPerfSnap = { cpu = cpuNow, wall = wallNow }
+            end
+        end
         local memMB = collectgarbage("count") / 1024
         local dCnt, lCnt, idCnt = 0, 0, 0
         for _ in pairs(displayCache) do dCnt = dCnt + 1 end
@@ -890,7 +924,7 @@ local function handleI18nHotkey(key)
             lookupDisplay("Passive Tree")
         end
         local dtMs = (os.clock() - t0) * 1000
-        log(string.format("Perf Stats | LuaMem: %.2f MB | displayCache: %d | lookupCache: %d | idCache: %d | missCache: %d | 2000 cached lookups: %.3f ms", memMB, dCnt, lCnt, idCnt, missCount, dtMs))
+        log(string.format("Perf Stats | CPU: %s | LuaMem: %.2f MB | displayCache: %d | lookupCache: %d | idCache: %d | missCache: %d | 2000 lookups: %.3f ms", cpuStr, memMB, dCnt, lCnt, idCnt, missCount, dtMs))
         return true
     end
     if key == "F3" then

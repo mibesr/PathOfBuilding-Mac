@@ -159,6 +159,10 @@ local function tryMatchList(text, lowerText, list)
     return nil
 end
 
+local function extractJsonVal(v)
+    return type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh) or nil)
+end
+
 local function readJsonFile(path)
     local f = io.open(path, "r")
     if not f then return nil end
@@ -170,7 +174,7 @@ local function readJsonFile(path)
 end
 
 local dictMerged, dictMergedLower, dictBySource, patternList, patternBuckets, reverseMap = {}, {}, {}, {}, {}, {}
-local idDicts, idTemplates, statByIdMap, ggpkGroups = {}, {}, {}, {}
+local idDicts, idTemplates, statByIdMap, ggpkGroups, idLookupCache = {}, {}, {}, {}, {}
 local lookupCache, missCache, cacheSize, dictLoadedCount = {}, {}, 0, 0
 local activeSource, slashContext = nil, "item"
 local keepEnglishGlobal, keepEnglishScope, drawOverrideMap = {}, {}, {}
@@ -222,7 +226,7 @@ local function ingestDictionaryFile(baseDir, fileName, blacklist)
     local entries = doc and doc.entries
     if type(entries) == "table" then
         for k, v in pairs(entries) do
-            local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
+            local val = extractJsonVal(v)
             if type(k) == "string" and type(val) == "string" and k ~= "" and val ~= "" and not blacklist[k] then
                 registerEntry(k, val, srcBucket)
                 dictLoadedCount = dictLoadedCount + 1
@@ -251,7 +255,7 @@ local function loadAuxiliaryTables(baseDir, meta)
             if idSrc and type(entries) == "table" then
                 local bucket = {}
                 for k, v in pairs(entries) do
-                    local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
+                    local val = extractJsonVal(v)
                     if type(k) == "string" and type(val) == "string" and val ~= "" then bucket[k] = val end
                 end
                 idDicts[idSrc] = bucket
@@ -265,7 +269,7 @@ local function loadAuxiliaryTables(baseDir, meta)
             elseif fileName == "stats_by_id.json" and type(entries) == "table" then
                 for k, v in pairs(entries) do
                     local statId = k:match("^([^|]+)|")
-                    local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
+                    local val = extractJsonVal(v)
                     local enTmpl = type(v) == "table" and (v.en or v.template)
                     if statId and type(val) == "string" and val ~= "" then
                         statByIdMap[statId] = statByIdMap[statId] or {}
@@ -294,7 +298,7 @@ local function loadAuxiliaryTables(baseDir, meta)
                 local srcBucket = { exact = {}, patterns = {} }
                 dictBySource[fileName:gsub("%.json$", "")] = srcBucket
                 for k, v in pairs(entries) do
-                    local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
+                    local val = extractJsonVal(v)
                     if type(k) == "string" and type(val) == "string" and k ~= "" and val ~= "" then
                         srcBucket.exact[k] = val
                         local c = compileTemplate(k, val)
@@ -323,13 +327,9 @@ local function findTreeNodes()
     if type(specNodes) == "table" and next(specNodes) ~= nil then return specNodes end
     if type(main.tree) == "table" then
         local verTree = main.latestTreeVersion and main.tree[main.latestTreeVersion]
-        if type(verTree) == "table" and type(verTree.nodes) == "table" and next(verTree.nodes) ~= nil then
-            return verTree.nodes
-        end
+        if type(verTree) == "table" and type(verTree.nodes) == "table" and next(verTree.nodes) ~= nil then return verTree.nodes end
         for _, t in pairs(main.tree) do
-            if type(t) == "table" and type(t.nodes) == "table" and next(t.nodes) ~= nil then
-                return t.nodes
-            end
+            if type(t) == "table" and type(t.nodes) == "table" and next(t.nodes) ~= nil then return t.nodes end
         end
     end
     return nil
@@ -447,22 +447,12 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
         else onProgress(string.format("%.1f MB", now / 1048576), nil) end
     end
     _G.PobToolsDownloadStage = function(st) if onStage then onStage(st) end end
-    local id = type(LaunchSubScript) == "function" and LaunchSubScript(script, "", "ConPrintf,PobToolsDownloadProgress,PobToolsDownloadStage", url, zipPath, destDir, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false)
+    local id = LaunchSubScript(script, "", "ConPrintf,PobToolsDownloadProgress,PobToolsDownloadStage", url, zipPath, destDir, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false)
     if id and type(launch.RegisterSubScript) == "function" then
-        launch:RegisterSubScript(id, function(ok, e) _G.PobToolsDownloadProgress = nil _G.PobToolsDownloadStage = nil if onComplete then onComplete(ok, e) end end)
-    else
-        _G.PobToolsDownloadProgress = nil _G.PobToolsDownloadStage = nil
-        launch:DownloadPage(url, function(res, e)
-            if e or type(res) ~= "table" or type(res.body) ~= "string" or #res.body < 1024 then if onComplete then onComplete(false, e or "Incomplete") end return end
-            local zf = io.open(zipPath, "wb")
-            if not zf then if onComplete then onComplete(false, "Write failed") end return end
-            zf:write(res.body) zf:close()
-            if onStage then onStage("Extracting language pack...") end
-            local okExec = os.execute(string.format('unzip -oq %q -d %q', zipPath, destDir))
-            os.remove(zipPath)
-            local ok = (okExec == 0 or okExec == true)
-            if onComplete then onComplete(ok, ok and nil or "Extract failed") end
-        end)
+        launch:RegisterSubScript(id, function(ok, e) _G.PobToolsDownloadProgress, _G.PobToolsDownloadStage = nil, nil if onComplete then onComplete(ok, e) end end)
+    elseif onComplete then
+        _G.PobToolsDownloadProgress, _G.PobToolsDownloadStage = nil, nil
+        onComplete(false, "LaunchSubScript unavailable")
     end
 end
 
@@ -622,7 +612,6 @@ local function lookupDisplay(text)
     return (leading ~= "" and not hit:find("^", 1, true)) and (leading .. hit) or hit
 end
 
-local idLookupCache = {}
 function PobToolsTranslateId(source, id, en)
     if not isEnabled() then return nil end
     local idStr = id ~= nil and tostring(id) or nil

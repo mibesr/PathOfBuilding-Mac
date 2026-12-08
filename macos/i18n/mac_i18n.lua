@@ -175,7 +175,7 @@ end
 
 local dictMerged, dictMergedLower, dictBySource, patternList, patternBuckets, reverseMap = {}, {}, {}, {}, {}, {}
 local idDicts, idTemplates, statByIdMap, ggpkGroups, idLookupCache = {}, {}, {}, {}, {}
-local lookupCache, missCache, cacheSize, dictLoadedCount = {}, {}, 0, 0
+local lookupCache, displayCache, missCache, missCount, dictLoadedCount = {}, {}, {}, 0, 0
 local activeSource, slashContext = nil, "item"
 local keepEnglishGlobal, keepEnglishScope, drawOverrideMap = {}, {}, {}
 
@@ -189,7 +189,7 @@ local ID_FILE_MAP = {
 local function resetAllTables()
     dictMerged, dictMergedLower, dictBySource, patternList, patternBuckets, reverseMap = {}, {}, {}, {}, {}, {}
     idDicts, idTemplates, statByIdMap, ggpkGroups, idLookupCache = {}, {}, {}, {}, {}
-    lookupCache, missCache, cacheSize, dictLoadedCount = {}, {}, 0, 0
+    lookupCache, displayCache, missCache, missCount, dictLoadedCount = {}, {}, {}, 0, 0
 end
 
 local function registerEntry(k, val, srcBucket)
@@ -595,21 +595,31 @@ lookupRaw = function(english)
         if any then hit = table.concat(parts, " / ") end
     end
     if not activeSource and not asyncLoadTask then
-        if cacheSize > 25000 then lookupCache, missCache, cacheSize = {}, {}, 0 end
-        if hit then lookupCache[english] = hit else missCache[english] = true end
-        cacheSize = cacheSize + 1
+        if hit then
+            lookupCache[english] = hit
+        elseif english:find("[A-Za-z]") then
+            if missCount > 20000 then missCache, missCount = {}, 0 end
+            missCache[english] = true
+            missCount = missCount + 1
+        end
     end
     return hit
 end
 
 local function lookupDisplay(text)
-    if not isEnabled() or type(text) ~= "string" or text == "" or keepEnglishGlobal[text] or keepEnglishScope[text] then return nil end
+    if not isEnabled() or type(text) ~= "string" or text == "" then return nil end
+    if not activeSource and not asyncLoadTask then
+        local cached = displayCache[text]
+        if cached ~= nil then return cached or nil end
+    end
+    if keepEnglishGlobal[text] or keepEnglishScope[text] then return nil end
     if drawOverrideMap[text] then return drawOverrideMap[text] end
     local stripped, leading = stripColors(text)
     if stripped == "" then return nil end
     local hit = lookupRaw(stripped)
-    if not hit or hit == stripped then return nil end
-    return (leading ~= "" and not hit:find("^", 1, true)) and (leading .. hit) or hit
+    local res = (hit and hit ~= stripped) and ((leading ~= "" and not hit:find("^", 1, true)) and (leading .. hit) or hit) or nil
+    if not activeSource and not asyncLoadTask then displayCache[text] = res or false end
+    return res
 end
 
 function PobToolsTranslateId(source, id, en)
@@ -629,7 +639,9 @@ function PobToolsTranslateId(source, id, en)
     end
     if type(en) == "string" and en ~= "" then
         local prev = activeSource; activeSource = (type(source) == "string" and source ~= "") and source or nil
-        local fallback = lookupRaw(en); activeSource = prev; return fallback
+        local fallback = lookupRaw(en); activeSource = prev
+        if cKey and not asyncLoadTask then idLookupCache[cKey] = fallback or false end
+        return fallback
     end
     return nil
 end
@@ -832,22 +844,27 @@ local function stepAsyncLoad()
 end
 
 do
-    local function wrapDraw(origFn, idx)
-        if type(origFn) ~= "function" then return origFn end
-        return function(...)
-            if isEnabled() then
-                local args = { ... }
-                if type(args[idx]) == "string" and args[idx] ~= "" then
-                    args[idx] = lookupDisplay(args[idx]) or args[idx]
-                    return origFn(unpack(args))
-                end
-            end
-            return origFn(...)
+    if type(DrawString) == "function" then
+        local origDS = DrawString
+        DrawString = function(x, y, align, height, font, text, ...)
+            if isEnabled() and type(text) == "string" and #text > 0 and text:byte(1) < 128 then text = lookupDisplay(text) or text end
+            return origDS(x, y, align, height, font, text, ...)
         end
     end
-    DrawString = wrapDraw(DrawString, 6)
-    DrawStringWidth = wrapDraw(DrawStringWidth, 3)
-    DrawStringCursorIndex = wrapDraw(DrawStringCursorIndex, 3)
+    if type(DrawStringWidth) == "function" then
+        local origDSW = DrawStringWidth
+        DrawStringWidth = function(height, font, text, ...)
+            if isEnabled() and type(text) == "string" and #text > 0 and text:byte(1) < 128 then text = lookupDisplay(text) or text end
+            return origDSW(height, font, text, ...)
+        end
+    end
+    if type(DrawStringCursorIndex) == "function" then
+        local origDSCI = DrawStringCursorIndex
+        DrawStringCursorIndex = function(height, font, text, ...)
+            if isEnabled() and type(text) == "string" and #text > 0 and text:byte(1) < 128 then text = lookupDisplay(text) or text end
+            return origDSCI(height, font, text, ...)
+        end
+    end
 
     if type(Paste) == "function" then
         local origPaste = Paste
@@ -861,6 +878,21 @@ end
 local function handleI18nHotkey(key)
     local mod = type(IsKeyDown) == "function" and (IsKeyDown("CTRL") or (pcall(IsKeyDown, "LMETA") and IsKeyDown("LMETA")) or (pcall(IsKeyDown, "RMETA") and IsKeyDown("RMETA")))
     if key == "F2" or ((key == "l" or key == "L") and mod) then PobToolsCycleLocale(); return true end
+    if key == "F4" then
+        local memMB = collectgarbage("count") / 1024
+        local dCnt, lCnt, idCnt = 0, 0, 0
+        for _ in pairs(displayCache) do dCnt = dCnt + 1 end
+        for _ in pairs(lookupCache) do lCnt = lCnt + 1 end
+        for _ in pairs(idLookupCache) do idCnt = idCnt + 1 end
+        local t0 = os.clock()
+        for _ = 1, 1000 do
+            lookupDisplay("^7+50 to maximum Life")
+            lookupDisplay("Passive Tree")
+        end
+        local dtMs = (os.clock() - t0) * 1000
+        log(string.format("Perf Stats | LuaMem: %.2f MB | displayCache: %d | lookupCache: %d | idCache: %d | missCache: %d | 2000 cached lookups: %.3f ms", memMB, dCnt, lCnt, idCnt, missCount, dtMs))
+        return true
+    end
     if key == "F3" then
         if isEnabled() then downloadAndSwitchLocale(prefs.locale, false)
         else showNoticePopup("Language Pack", "Currently in English mode. Press F2 to switch and download a language pack.") end

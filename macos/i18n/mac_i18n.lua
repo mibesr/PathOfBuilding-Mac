@@ -1,3 +1,4 @@
+local updateWindowBadge
 -- mac_i18n.lua
 -- Non-invasive on-demand multi-language (i18n) bridge for Path of Building on macOS.
 -- Default language: English (en).
@@ -97,9 +98,14 @@ local function savePrefs()
 end
 
 local dictMerged = {}
+local dictMergedLower = {}
 local dictBySource = {}
 local patternList = {}
+local patternBuckets = {}
 local reverseMap = {}
+local lookupCache = {}
+local missCache = {}
+local cacheSize = 0
 local activeSource = nil
 local slashContext = "item"
 local keepEnglishGlobal = {}
@@ -127,6 +133,7 @@ local function showNoticePopup(title, msg, trackProgress)
     if type(SetWindowTitle) == "function" then
         SetWindowTitle("Path of Building - " .. title)
     end
+    activeProgressPopup = nil
     if type(main) == "table" and type(main.OpenMessagePopup) == "function" then
         -- Close any existing popup first so messages stay crisp
         if type(main.ClosePopup) == "function" then
@@ -137,7 +144,7 @@ local function showNoticePopup(title, msg, trackProgress)
     end
 end
 
-local function updateWindowBadge()
+updateWindowBadge = function()
     if type(SetWindowTitle) == "function" then
         local base = GAME == "poe2" and "Path of Building - PoE2" or "Path of Building"
         if isEnabled() then
@@ -183,13 +190,26 @@ local function compileTemplate(enKey, trVal)
             return "([%+%-]?%d+%.?%d*)"
         end)
     end
-    return { pat = "^" .. pat .. "$", tmpl = trVal, slots = slots }
+    return { pat = "^" .. pat .. "$", lowerPat = "^" .. pat:lower() .. "$", tmpl = trVal, slots = slots }
 end
 
-local function matchPattern(text, list)
+local function getBucketKey(str)
+    local trimmed = str:match("^%s*(.-)%s*$") or str
+    local b = trimmed:byte(1)
+    if not b then return "#" end
+    if b >= 65 and b <= 90 then return string.char(b) end
+    if b >= 97 and b <= 122 then return string.char(b - 32) end
+    return "#"
+end
+
+local function tryMatchList(text, lowerText, list)
+    if not list then return nil end
     for i = 1, #list do
         local item = list[i]
         local caps = { text:match(item.pat) }
+        if (#caps == 0 or caps[1] == nil) and item.lowerPat then
+            caps = { lowerText:match(item.lowerPat) }
+        end
         if #caps > 0 and caps[1] ~= nil then
             local byIdx = {}
             for s = 1, #item.slots do
@@ -211,6 +231,20 @@ local function matchPattern(text, list)
     return nil
 end
 
+local function matchPattern(text, list, useBuckets)
+    if text:find("[^\1-\127]") or not text:find("[A-Za-z]") then return nil end
+    local lowerText = text:lower()
+    if not useBuckets then
+        return tryMatchList(text, lowerText, list)
+    end
+    local bk = getBucketKey(text)
+    local hit = tryMatchList(text, lowerText, patternBuckets[bk])
+    if not hit and bk ~= "#" then
+        hit = tryMatchList(text, lowerText, patternBuckets["#"])
+    end
+    return hit
+end
+
 local function readJsonFile(path)
     local f = io.open(path, "r")
     if not f then return nil end
@@ -221,11 +255,161 @@ local function readJsonFile(path)
     return ok and type(data) == "table" and data or nil
 end
 
+local function registerEntry(k, val, srcBucket)
+    local function addOne(ek, ev)
+        if not ek or ek == "" or not ev or ev == "" then return end
+        dictMerged[ek] = ev
+        local lk = ek:lower()
+        dictMergedLower[lk] = ev
+        srcBucket.exact[ek] = ev
+        if not reverseMap[ev] then reverseMap[ev] = ek end
+        local compiled = compileTemplate(ek, ev)
+        if compiled then
+            patternList[#patternList + 1] = compiled
+            srcBucket.patterns[#srcBucket.patterns + 1] = compiled
+            local bk = getBucketKey(ek)
+            patternBuckets[bk] = patternBuckets[bk] or {}
+            patternBuckets[bk][#patternBuckets[bk] + 1] = compiled
+        end
+    end
+
+    addOne(k, val)
+    local tk = k:match("^%s*(.-)%s*$")
+    if tk and tk ~= k then addOne(tk, val) end
+
+    local nc = tk and tk:match("^(.+):$")
+    if nc then addOne(nc, (val:gsub("[:：]$", ""))) end
+
+    local sc = k:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", "")
+    if sc ~= k then addOne(sc, (val:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""))) end
+
+    local base = tk or k
+    local noBulletK = base:match("^\226\128\162%s*(.+)$") or base:match("^%-%s+(.+)$")
+    if noBulletK then
+        local noBulletV = val:gsub("^%s*\226\128\162%s*", ""):gsub("^%s*%-%s+", "")
+        addOne(noBulletK, noBulletV)
+    end
+end
+
+local idDicts = {}
+local idTemplates = {}
+local statByIdMap = {}
+local ggpkGroups = {}
+
+local ID_FILE_MAP = {
+    ["passives_by_id.json"] = "passives",
+    ["affixes_by_id.json"] = "affixes",
+    ["gems_desc_by_id.json"] = "gems_desc",
+    ["mod_stats_by_id.json"] = "mod_stats",
+    ["passive_stats_by_id.json"] = "passive_stats",
+    ["gem_names_by_id.json"] = "gem_names",
+    ["ascendancy_by_id.json"] = "ascendancy",
+}
+
+local function normSpace(str)
+    return (str:match("^%s*(.-)%s*$") or str):gsub("%s+", " ")
+end
+
+local function loadAuxiliaryTables(baseDir, meta)
+    idDicts, idTemplates, statByIdMap, ggpkGroups = {}, {}, {}, {}
+    local seen = {}
+    local candidates = {}
+    for _, f in ipairs(meta.load_order or {}) do candidates[#candidates + 1] = f end
+    for _, f in ipairs(meta.source_dicts or {}) do candidates[#candidates + 1] = f end
+    for _, f in ipairs({
+        "passives_by_id.json", "affixes_by_id.json", "gems_desc_by_id.json",
+        "mod_stats_by_id.json", "passive_stats_by_id.json", "gem_names_by_id.json",
+        "ascendancy_by_id.json", "stats_by_id.json", "ggpk_groups.json",
+        "affixes.json", "anoint.json", "legion.json", "tattoo.json", "title_words.json"
+    }) do candidates[#candidates + 1] = f end
+
+    local inLoadOrder = {}
+    for _, f in ipairs(meta.load_order or {}) do inLoadOrder[f] = true end
+
+    for _, fileName in ipairs(candidates) do
+        if not seen[fileName] then
+            seen[fileName] = true
+            local idSrc = ID_FILE_MAP[fileName]
+            if idSrc then
+                local doc = readJsonFile(baseDir .. "/" .. fileName)
+                local entries = doc and doc.entries
+                if type(entries) == "table" then
+                    local bucket = {}
+                    for k, v in pairs(entries) do
+                        local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
+                        if type(k) == "string" and type(val) == "string" and val ~= "" then
+                            bucket[k] = val
+                        end
+                    end
+                    idDicts[idSrc] = bucket
+                    if type(doc.templates) == "table" then
+                        local tmplMap = {}
+                        for k, v in pairs(doc.templates) do
+                            if type(k) == "string" and type(v) == "string" then
+                                tmplMap[k] = normSpace(v)
+                            end
+                        end
+                        idTemplates[idSrc] = tmplMap
+                    end
+                end
+            elseif fileName == "stats_by_id.json" then
+                local doc = readJsonFile(baseDir .. "/" .. fileName)
+                local entries = doc and doc.entries
+                if type(entries) == "table" then
+                    for k, v in pairs(entries) do
+                        local statId = k:match("^([^|]+)|")
+                        local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
+                        local enTmpl = type(v) == "table" and (v.en or v.template)
+                        if statId and type(val) == "string" and val ~= "" then
+                            statByIdMap[statId] = statByIdMap[statId] or {}
+                            local entry = { zh = val }
+                            if type(enTmpl) == "string" and enTmpl ~= "" then
+                                entry.compiled = compileTemplate(enTmpl, val)
+                                entry.exact = enTmpl
+                            end
+                            statByIdMap[statId][#statByIdMap[statId] + 1] = entry
+                        end
+                    end
+                end
+            elseif fileName == "ggpk_groups.json" then
+                local doc = readJsonFile(baseDir .. "/" .. fileName)
+                local groups = doc and (doc.groups or doc.entries)
+                if type(groups) == "table" then
+                    for _, g in pairs(groups) do
+                        if type(g) == "table" and type(g.en) == "table" and #g.en >= 2 and type(g.zh) == "table" then
+                            local first = g.en[1]
+                            if type(first) == "string" and first ~= "" then
+                                ggpkGroups[first] = ggpkGroups[first] or {}
+                                ggpkGroups[first][#ggpkGroups[first] + 1] = { en = g.en, zh = g.zh, ctx = g.ctx }
+                            end
+                        end
+                    end
+                end
+            elseif not inLoadOrder[fileName] then
+                -- Source-only dictionary (affixes.json, anoint.json, legion.json, tattoo.json, title_words.json)
+                local doc = readJsonFile(baseDir .. "/" .. fileName)
+                local entries = doc and doc.entries
+                if type(entries) == "table" then
+                    local srcName = fileName:gsub("%.json$", "")
+                    local srcBucket = { exact = {}, patterns = {} }
+                    dictBySource[srcName] = srcBucket
+                    for k, v in pairs(entries) do
+                        local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
+                        if type(k) == "string" and type(val) == "string" and k ~= "" and val ~= "" then
+                            srcBucket.exact[k] = val
+                            local c = compileTemplate(k, val)
+                            if c then srcBucket.patterns[#srcBucket.patterns + 1] = c end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function loadDictionaries()
-    dictMerged = {}
-    dictBySource = {}
-    patternList = {}
-    reverseMap = {}
+    dictMerged, dictMergedLower, dictBySource, patternList, patternBuckets, reverseMap = {}, {}, {}, {}, {}, {}
+    lookupCache, missCache, cacheSize = {}, {}, 0
     dictLoadedCount = 0
 
     if not isEnabled() then
@@ -252,6 +436,7 @@ local function loadDictionaries()
     }
 
     for _, fileName in ipairs(loadOrder) do
+        if not ID_FILE_MAP[fileName] and fileName ~= "stats_by_id.json" and fileName ~= "ggpk_groups.json" and fileName ~= "affixes.json" then
         local srcName = fileName:gsub("%.json$", "")
         local srcBucket = { exact = {}, patterns = {} }
         dictBySource[srcName] = srcBucket
@@ -262,22 +447,15 @@ local function loadDictionaries()
             for k, v in pairs(entries) do
                 local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
                 if type(k) == "string" and type(val) == "string" and k ~= "" and val ~= "" and not blacklist[k] then
-                    dictMerged[k] = val
-                    srcBucket.exact[k] = val
-                    if not reverseMap[val] then
-                        reverseMap[val] = k
-                    end
-                    local compiled = compileTemplate(k, val)
-                    if compiled then
-                        patternList[#patternList + 1] = compiled
-                        srcBucket.patterns[#srcBucket.patterns + 1] = compiled
-                    end
+                    registerEntry(k, val, srcBucket)
                     dictLoadedCount = dictLoadedCount + 1
                 end
             end
         end
+        end
     end
 
+    loadAuxiliaryTables(baseDir, meta)
     updateWindowBadge()
     log(string.format("Loaded %d entries for %s (%s)", dictLoadedCount, GAME, locale))
     return dictLoadedCount > 0
@@ -326,12 +504,15 @@ local function getReleaseAssetUrl(tag, fileName)
     return PROTO .. "://" .. HOST .. "/" .. PACK_REPO .. "/releases/download/" .. tag .. "/" .. fileName
 end
 
+local imeHookInstalled, onCharHooked, installMacImeUtf8Bridge
 local asyncLoadTask = nil
 local function stepAsyncLoad()
+    if not imeHookInstalled or not onCharHooked then installMacImeUtf8Bridge() end
     if not asyncLoadTask then return end
     local t = asyncLoadTask
     if t.idx > #t.loadOrder then
         asyncLoadTask = nil
+        if t.meta then loadAuxiliaryTables(t.baseDir, t.meta) end
         updateWindowBadge()
         log(string.format("Loaded %d entries for %s (%s)", dictLoadedCount, GAME, prefs.locale))
         if t.onDone then t.onDone() end
@@ -339,6 +520,7 @@ local function stepAsyncLoad()
     end
     local fileName = t.loadOrder[t.idx]
     if t.onProgress then t.onProgress(fileName, t.idx, #t.loadOrder) end
+    if ID_FILE_MAP[fileName] or fileName == "stats_by_id.json" or fileName == "ggpk_groups.json" or fileName == "affixes.json" then t.idx = t.idx + 1 return end
     local srcName = fileName:gsub("%.json$", "")
     local srcBucket = { exact = {}, patterns = {} }
     dictBySource[srcName] = srcBucket
@@ -348,11 +530,7 @@ local function stepAsyncLoad()
         for k, v in pairs(entries) do
             local val = type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh))
             if type(k) == "string" and type(val) == "string" and k ~= "" and val ~= "" and not t.blacklist[k] then
-                dictMerged[k] = val
-                srcBucket.exact[k] = val
-                if not reverseMap[val] then reverseMap[val] = k end
-                local compiled = compileTemplate(k, val)
-                if compiled then patternList[#patternList + 1] = compiled srcBucket.patterns[#srcBucket.patterns + 1] = compiled end
+                registerEntry(k, val, srcBucket)
                 dictLoadedCount = dictLoadedCount + 1
             end
         end
@@ -361,7 +539,7 @@ local function stepAsyncLoad()
 end
 
 local function loadDictionariesAsync(onProgress, onDone)
-    dictMerged, dictBySource, patternList, reverseMap, dictLoadedCount, asyncLoadTask = {}, {}, {}, {}, 0, nil
+    dictMerged, dictMergedLower, dictBySource, patternList, patternBuckets, reverseMap, lookupCache, missCache, cacheSize, dictLoadedCount, asyncLoadTask = {}, {}, {}, {}, {}, {}, {}, {}, 0, 0, nil
     if not isEnabled() then updateWindowBadge() if onDone then onDone() end return end
     local baseDir = DATA_DIR .. "/" .. GAME .. "/" .. prefs.locale
     local meta = readJsonFile(baseDir .. "/meta.json")
@@ -369,7 +547,7 @@ local function loadDictionariesAsync(onProgress, onDone)
     local blacklist = {}
     for _, w in ipairs(meta.glossary_blacklist or {}) do blacklist[w] = true end
     local loadOrder = meta.load_order or { "tags.json", "ui.json", "stats.json", "items.json", "gems.json", "passives.json", "uniques.json", "monsters.json" }
-    asyncLoadTask = { baseDir = baseDir, blacklist = blacklist, loadOrder = loadOrder, idx = 1, onProgress = onProgress, onDone = onDone }
+    asyncLoadTask = { baseDir = baseDir, meta = meta, blacklist = blacklist, loadOrder = loadOrder, idx = 1, onProgress = onProgress, onDone = onDone }
 end
 
 local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage, onComplete)
@@ -533,34 +711,94 @@ local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate)
     )
 end
 
-local function lookupRaw(english)
+local lookupRaw
+
+local function translateCompositeStatLine(english)
+    -- 2. Stat diff comparison line: "+16 Evasion Rating (+228.6%) [+0 (+9.1%) per point]"
+    local numPrefix, rest = english:match("^([%+%-]?%d+[%d%.%,%%]*%s+)(.+)$")
+    if numPrefix and rest then
+        local body, perPt = rest:match("^(.-)%s*(%[.-per point%])$")
+        local target = body or rest
+        local statName, pctSuffix = target:match("^(.-)%s*(%([%+%-]?%d+[%d%.%,%%]*%))$")
+        statName = statName or target
+        if statName ~= "" and statName:find("[A-Za-z]") then
+            local trStat = dictMerged[statName] or lookupRaw(statName)
+            if trStat and trStat ~= statName then
+                local out = numPrefix .. trStat .. (pctSuffix and (" " .. pctSuffix) or "")
+                if perPt then
+                    out = out .. " " .. perPt:gsub("per point", "每点")
+                end
+                return out
+            end
+        end
+    end
+    return nil
+end
+
+lookupRaw = function(english)
     if not isEnabled() or type(english) ~= "string" or english == "" then return nil end
     if keepEnglishGlobal[english] or keepEnglishScope[english] then return nil end
     if drawOverrideMap[english] then return drawOverrideMap[english] end
 
+    local trimmed = english:match("^%s*(.-)%s*$") or english
+    if trimmed == "" then return nil end
+    if not activeSource and not asyncLoadTask then
+        if lookupCache[trimmed] then return lookupCache[trimmed] end
+        if missCache[trimmed] then return nil end
+    end
+    english = trimmed
+
     if activeSource and dictBySource[activeSource] then
         local sb = dictBySource[activeSource]
         if sb.exact[english] then return sb.exact[english] end
-        local pHit = matchPattern(english, sb.patterns)
+        local pHit = matchPattern(english, sb.patterns, false)
         if pHit then return pHit end
     end
 
-    if dictMerged[english] then return dictMerged[english] end
+    local hit = dictMerged[english] or dictMergedLower[english:lower()]
+    if not hit then
+        hit = matchPattern(english, patternList, true)
+    end
+    if not hit then
+        hit = translateCompositeStatLine(english)
+    end
+    -- Unwrap "[Inner]" container while preserving all-caps internal placeholders like "[UNUSED]"
+    if not hit and #english > 2 and english:sub(1, 1) == "[" and english:sub(-1) == "]" then
+        local inner = english:sub(2, -2)
+        if not inner:find("[%[%]%|]") then
+            local hasLower = inner:find("[a-z]") ~= nil
+            local hasAlpha = inner:find("[A-Za-z]") ~= nil
+            if (hasLower or not hasAlpha) and not keepEnglishGlobal[inner] then
+                local innerZh = lookupRaw(inner)
+                if innerZh and innerZh ~= inner then
+                    hit = "[" .. innerZh .. "]"
+                end
+            end
+        end
+    end
 
-    local patHit = matchPattern(english, patternList)
-    if patHit then return patHit end
-
-    if english:find(" / ", 1, true) then
+    if not hit and english:find(" / ", 1, true) then
         local parts, any = {}, false
         for seg in (english .. " / "):gmatch("(.-) / ") do
             local z = lookupRaw(seg)
             if z then any = true end
             parts[#parts + 1] = z or seg
         end
-        if any then return table.concat(parts, " / ") end
+        if any then hit = table.concat(parts, " / ") end
     end
 
-    return nil
+    if not activeSource and not asyncLoadTask then
+        if cacheSize > 25000 then
+            lookupCache, missCache, cacheSize = {}, {}, 0
+        end
+        if hit then
+            lookupCache[english] = hit
+        else
+            missCache[english] = true
+        end
+        cacheSize = cacheSize + 1
+    end
+    return hit
 end
 
 local function lookupDisplay(text)
@@ -576,6 +814,122 @@ local function lookupDisplay(text)
         return leading .. hit
     end
     return hit
+end
+
+function PobToolsTranslateId(source, id, en)
+    if not isEnabled() then return nil end
+    local idStr = id ~= nil and tostring(id) or nil
+    if type(source) == "string" and source ~= "" and idStr and idStr ~= "" then
+        local tbl = idDicts[source]
+        local hit = tbl and tbl[idStr]
+        if hit and hit ~= "" then
+            local tmpls = idTemplates[source]
+            if not tmpls or en == nil or (type(en) == "string" and tmpls[idStr] == normSpace(en)) then
+                return hit
+            end
+        end
+    end
+    if type(en) == "string" and en ~= "" then
+        local prev = activeSource
+        activeSource = (type(source) == "string" and source ~= "") and source or nil
+        local fallback = lookupRaw(en)
+        activeSource = prev
+        return fallback
+    end
+    return nil
+end
+
+function PobToolsTranslateStat(line, ctx, ids)
+    if not isEnabled() or type(line) ~= "string" or line == "" then return nil end
+    local stripped, leading = stripColors(line)
+    if stripped == "" then return nil end
+
+    if type(ids) == "string" and ids ~= "" then
+        for statId in ids:gmatch("%S+") do
+            local list = statByIdMap[statId]
+            if list then
+                for _, item in ipairs(list) do
+                    if item.exact == stripped then
+                        return leading ~= "" and (leading .. item.zh) or item.zh
+                    end
+                    if item.compiled then
+                        local res = tryMatchList(stripped, stripped:lower(), { item.compiled })
+                        if res and res ~= stripped then
+                            return leading ~= "" and (leading .. res) or res
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local prevCtx = slashContext
+    if type(ctx) == "string" and ctx ~= "" then slashContext = ctx end
+    local zh = lookupRaw(stripped)
+    slashContext = prevCtx
+    if zh and zh ~= stripped then
+        return leading ~= "" and (leading .. zh) or zh
+    end
+    return nil
+end
+
+function PobToolsTranslateStatRow(row, ctx, ids)
+    if not isEnabled() or type(row) ~= "string" or row == "" or type(ids) ~= "string" or ids == "" then
+        return nil
+    end
+    local body, affixTag = row:match("^(.-)%s*(%([Pp]refix%)|%([Ss]uffix%))$")
+    body = body or row
+    local parts, any = {}, false
+    for seg in (body .. " / "):gmatch("(.-) / ") do
+        if seg ~= "" then
+            local zh = PobToolsTranslateStat(seg, ctx, ids)
+            if not zh or zh == seg then return nil end
+            any = true
+            parts[#parts + 1] = zh
+        end
+    end
+    if not any then return nil end
+    local out = table.concat(parts, " / ")
+    if affixTag then
+        local tagZh = lookupRaw(affixTag) or affixTag
+        out = out .. " " .. tagZh
+    end
+    return out
+end
+
+function PobToolsTranslateLines(lines, ctx)
+    if not isEnabled() or type(lines) ~= "table" or #lines < 2 then return nil end
+    local out, matched = {}, false
+    local i, n = 1, #lines
+    while i <= n do
+        local first = type(lines[i]) == "string" and lines[i] or ""
+        local cands = ggpkGroups[first]
+        local hitGroup = nil
+        if cands then
+            for _, g in ipairs(cands) do
+                local glen = #g.en
+                if i + glen - 1 <= n and (not g.ctx or not ctx or g.ctx == ctx) then
+                    local ok = true
+                    for j = 1, glen do
+                        if lines[i + j - 1] ~= g.en[j] then ok = false break end
+                    end
+                    if ok and (not hitGroup or glen > #hitGroup.en) then
+                        hitGroup = g
+                    end
+                end
+            end
+        end
+        if hitGroup then
+            matched = true
+            for j = 1, #hitGroup.en do
+                out[i + j - 1] = hitGroup.zh[j] or ""
+            end
+            i = i + #hitGroup.en
+        else
+            i = i + 1
+        end
+    end
+    return matched and out or nil
 end
 
 function PobToolsTranslate(en) return lookupRaw(en) end
@@ -612,8 +966,12 @@ function PobToolsSetLocale(loc)
         prefs.locale = loc
         prefs.last_active_locale = loc
         savePrefs()
-        loadDictionaries()
-        showNoticePopup("Language Switched", string.format("Switched to ^7%s (%s)^7.\n\nPress ^7F2^7 to switch, ^7F3^7 to check updates.", getLocaleLabel(loc), loc))
+        showNoticePopup("Switching Language", string.format("Loading ^7%s (%s)^7...\n\nPlease wait a few seconds.", getLocaleLabel(loc), loc), true)
+        loadDictionariesAsync(function(fn, idx, total)
+            updateNoticePopupMsg(string.format("^7Loading %s (%d/%d)...^7", fn, idx, total))
+        end, function()
+            showNoticePopup("Language Switched", string.format("Switched to ^7%s (%s)^7.\n\nPress ^7F2^7 to switch, ^7F3^7 to check updates.", getLocaleLabel(loc), loc))
+        end)
     else
         downloadAndSwitchLocale(loc, false)
     end
@@ -693,6 +1051,98 @@ PoeCharmTranslate = PobToolsTranslate
 PoeCharmReverse = PobToolsReverse
 PoeCharmReverseText = PobToolsReverseText
 PoeCharmSetTranslate = PobToolsSetTranslate
+
+local pendingImeChars = {}
+imeHookInstalled = false
+onCharHooked = false
+
+installMacImeUtf8Bridge = function()
+    if not onCharHooked and type(launch) == "table" and type(launch.OnChar) == "function" then
+        local origOnChar = launch.OnChar
+        launch.OnChar = function(self, key, ...)
+            if key == "?" and #pendingImeChars > 0 then
+                key = table.remove(pendingImeChars, 1)
+            end
+            return origOnChar(self, key, ...)
+        end
+        onCharHooked = true
+        log("Hooked launch.OnChar successfully")
+    end
+
+    if imeHookInstalled or type(jit) ~= "table" then return end
+    local ok, ffi = pcall(require, "ffi")
+    if not ok or not ffi or ffi.os ~= "OSX" then return end
+
+    pcall(ffi.cdef, [[
+        typedef void *objc_id;
+        typedef void *objc_sel;
+        typedef void *objc_cls;
+        typedef void *objc_method;
+        typedef void (*objc_imp)(void);
+
+        objc_cls objc_getClass(const char *name);
+        objc_sel sel_registerName(const char *str);
+        objc_method class_getInstanceMethod(objc_cls cls, objc_sel name);
+        objc_imp method_getImplementation(objc_method m);
+        objc_imp method_setImplementation(objc_method m, objc_imp imp);
+        void objc_msgSend(void);
+    ]])
+
+    local cls = ffi.C.objc_getClass("GLFWContentView")
+    if cls == nil then return end
+    local selInsert = ffi.C.sel_registerName("insertText:replacementRange:")
+    local method = ffi.C.class_getInstanceMethod(cls, selInsert)
+    if method == nil then return end
+
+    local origImp = ffi.C.method_getImplementation(method)
+    if origImp == nil then return end
+
+    -- 16-byte NSRange {location, length} passes in two integer registers on both arm64 and x86_64
+    local fnType = ffi.typeof("void (*)(objc_id, objc_sel, objc_id, unsigned long, unsigned long)")
+    local uOrig = ffi.new("union { objc_imp imp; void (*fn)(objc_id, objc_sel, objc_id, unsigned long, unsigned long); }")
+    uOrig.imp = origImp
+    local origFn = uOrig.fn
+
+    local selResponds = ffi.C.sel_registerName("respondsToSelector:")
+    local selString = ffi.C.sel_registerName("string")
+    local selUTF8 = ffi.C.sel_registerName("UTF8String")
+
+    local uMsg = ffi.new([[union {
+        objc_imp raw;
+        bool (*responds)(objc_id, objc_sel, objc_sel);
+        objc_id (*getId)(objc_id, objc_sel);
+        const char *(*getCStr)(objc_id, objc_sel);
+    }]])
+    uMsg.raw = ffi.C.objc_msgSend
+
+    local cb = ffi.cast(fnType, function(self, cmd, strObj, loc, len)
+        if strObj ~= nil then
+            local target = strObj
+            if uMsg.responds(target, selResponds, selString) then
+                target = uMsg.getId(target, selString)
+            end
+            if target ~= nil and uMsg.responds(target, selResponds, selUTF8) then
+                local cstr = uMsg.getCStr(target, selUTF8)
+                if cstr ~= nil then
+                    local utf8Str = ffi.string(cstr)
+                    for ch in utf8Str:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+                        if ch:byte(1) >= 128 then
+                            pendingImeChars[#pendingImeChars + 1] = ch
+                        end
+                    end
+                end
+            end
+        end
+        origFn(self, cmd, strObj, loc, len)
+    end)
+
+    local uSet = ffi.new("union { objc_imp imp; void (*fn)(objc_id, objc_sel, objc_id, unsigned long, unsigned long); }")
+    uSet.fn = cb
+    ffi.C.method_setImplementation(method, uSet.imp)
+    _G._pobMacImeInsertCb = cb
+    imeHookInstalled = true
+    log("Installed macOS Cocoa IME UTF-8 bridge")
+end
 
 do
     local origDrawString = DrawString

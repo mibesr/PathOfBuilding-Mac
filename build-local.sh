@@ -9,9 +9,17 @@ set -euo pipefail
 #   ./build-local.sh poe2            # 仅编译当前本机架构的 PoE2
 #   ./build-local.sh all x86_64 --clean  # 清理缓存后全量编译 x86_64 的 PoE1 与 PoE2
 
-TARGET_GAME="${1:-all}"
-TARGET_ARCH="${2:-$(uname -m)}"
-CLEAN_FLAG="${3:-}"
+TARGET_GAME="all"
+TARGET_ARCH="$(uname -m)"
+CLEAN_FLAG=""
+for arg in "$@"; do
+    case "$arg" in
+        --clean) CLEAN_FLAG="--clean" ;;
+        poe1|poe2|all) TARGET_GAME="$arg" ;;
+        x86_64|arm64) TARGET_ARCH="$arg" ;;
+        *) echo "Unsupported argument: $arg"; exit 1 ;;
+    esac
+done
 
 if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     TRIPLET="x64-osx-pob"
@@ -47,8 +55,9 @@ build_variant() {
     echo "============================================================"
 
     if [[ "$CLEAN_FLAG" == "--clean" ]]; then
-        echo "Cleaning ${build_dir} and ${stage_dir}..."
-        rm -rf "$build_dir" "$stage_dir"
+        local user_i18n_dir="$HOME/Library/Application Support/${app_support_dir}/pob-i18n"
+        echo "Cleaning ${build_dir}, ${stage_dir}, and i18n cache (${user_i18n_dir})..."
+        rm -rf "$build_dir" "$stage_dir" "$user_i18n_dir"
     fi
 
     mkdir -p "$build_dir"

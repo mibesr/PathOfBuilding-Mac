@@ -30,27 +30,15 @@ jobs:
       matrix:
         arch:
           - name: arm64
-            triplet: arm64-osx-pob
-            osx_arch: arm64
             runs_on: macos-15
           - name: x86_64
-            triplet: x64-osx-pob
-            osx_arch: x86_64
             runs_on: macos-15-intel
         app:
           - id: poe1
             name: Path of Building
-            lua_tree: PathOfBuilding
-            bundle_name: "Path of Building"
-            bundle_id: ch.spidy.PathOfBuildingMac
-            app_support_dir: PathOfBuildingMac
             dmg_name: PathOfBuilding-Mac-PoE1
           - id: poe2
             name: Path of Building - PoE2
-            lua_tree: PathOfBuilding-PoE2
-            bundle_name: "Path of Building - PoE2"
-            bundle_id: ch.spidy.PathOfBuildingMacPoE2
-            app_support_dir: PathOfBuildingMacPoE2
             dmg_name: PathOfBuilding-Mac-PoE2
 
     steps:
@@ -63,8 +51,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/vcpkg/archives
-          key: vcpkg-${{ matrix.arch.triplet }}-${{ hashFiles('SimpleGraphic/vcpkg.json', 'SimpleGraphic/vcpkg-configuration.json', 'vcpkg-triplets/*.cmake') }}
-          restore-keys: vcpkg-${{ matrix.arch.triplet }}-
+          key: vcpkg-${{ matrix.arch.name }}-${{ hashFiles('SimpleGraphic/vcpkg.json', 'SimpleGraphic/vcpkg-configuration.json', 'vcpkg-triplets/*.cmake') }}
+          restore-keys: vcpkg-${{ matrix.arch.name }}-
 
       - name: Import signing certificate
         if: inputs.is_release && env.CERT_P12_BASE64 != ''
@@ -107,19 +95,19 @@ jobs:
               --apple-id "${{ secrets.APPLE_ID }}" \
               --team-id "7TVVHXAFFG" \
               --password "${{ secrets.NOTARYTOOL_PASSWORD }}"
-          macos/notarize.sh "stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.dmg_name }}-${{ env.POB_VERSION }}-${{ matrix.arch.name }}.dmg"
+          macos/notarize.sh "${{ env.POB_DMG_PATH }}"
 
       - name: Upload DMG artifact
         if: "!inputs.is_release"
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.app.dmg_name }}-${{ env.POB_VERSION }}-${{ matrix.arch.name }}
-          path: stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.dmg_name }}-${{ env.POB_VERSION }}-${{ matrix.arch.name }}.dmg
+          path: ${{ env.POB_DMG_PATH }}
           if-no-files-found: error
 
       - name: Upload release DMG
         if: inputs.is_release
         uses: softprops/action-gh-release@v2
         with:
-          files: stage/${{ matrix.app.id }}/${{ matrix.arch.name }}/${{ matrix.app.dmg_name }}-${{ env.POB_VERSION }}-${{ matrix.arch.name }}.dmg
+          files: ${{ env.POB_DMG_PATH }}
           fail_on_unmatched_files: true

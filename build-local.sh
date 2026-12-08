@@ -232,6 +232,7 @@ print(f"Deduplicated {count} files ({saved / 1048576:.1f} MB saved)")
     local dmg_path="${stage_dir}/${dmg_prefix}-${resolved_ver}-${TARGET_ARCH}.dmg"
     rm -f "$dmg_path"
     macos/make-dmg.sh "$app_path" "$dmg_path"
+    [[ -n "${GITHUB_ENV:-}" ]] && echo "POB_DMG_PATH=${dmg_path}" >> "$GITHUB_ENV"
     echo "Successfully packaged: ${dmg_path}"
 }
 

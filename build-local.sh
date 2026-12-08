@@ -14,6 +14,7 @@ print_help() {
   --clean                        清理对应目标的 build、stage 目录及 i18n 语言包缓存
   --list-versions                列出对应目标的当前本地版本与上游最新 15 个版本
   --sync-i18n                    从 Hsiung-Shao/PobTools-zh 拉取最新上游注入脚本 (poecharm_inject / inject_poe1 / inject_poe2)
+  --keep-trees=<N>               仅保留最近 N 个大版本的天赋树数据（裁剪旧赛季 TreeData 并同步 GameVersions.lua）
   --upgrade[=<version|tag|ref>]  升级上游子模块到最新正式版（或指定版本/分支/Commit）后编译
 
 示例:
@@ -21,6 +22,7 @@ print_help() {
   ./build-local.sh poe2 --clean            # 清理缓存并重新编译 PoE2
   ./build-local.sh --list-versions         # 查看 PoE1 与 PoE2 可用版本列表
   ./build-local.sh --sync-i18n             # 同步最新上游 i18n 注入脚本 (poecharm_inject / inject_poe1 / inject_poe2)
+  ./build-local.sh poe2 --keep-trees=2     # 仅保留最近 2 个大版本天赋树以大幅瘦身安装包
   ./build-local.sh poe2 --upgrade          # 升级 PoE2 至最新正式版并编译
   ./build-local.sh poe2 --upgrade=0.24.0   # 切换 PoE2 至 0.24.0 并编译
 EOF
@@ -33,6 +35,7 @@ DO_UPGRADE=0
 DO_LIST=0
 DO_SYNC_I18N=0
 UPGRADE_REF=""
+KEEP_TREES=0
 
 for arg in "$@"; do
     case "$arg" in
@@ -40,6 +43,7 @@ for arg in "$@"; do
         --clean) DO_CLEAN=1 ;;
         --list-versions) DO_LIST=1 ;;
         --sync-i18n) DO_SYNC_I18N=1 ;;
+        --keep-trees=*) KEEP_TREES="${arg#--keep-trees=}" ;;
         --upgrade) DO_UPGRADE=1 ;;
         --upgrade=*) DO_UPGRADE=1; UPGRADE_REF="${arg#--upgrade=}" ;;
         poe1|poe2|all) TARGET_GAME="$arg" ;;
@@ -165,6 +169,62 @@ build_variant() {
 
     local resolved_ver
     resolved_ver=$(defaults read "${PWD}/${app_path}/Contents/Info.plist" CFBundleShortVersionString)
+    # Optionally prune legacy TreeData versions inside .app bundle (never touches upstream submodules)
+    if (( KEEP_TREES > 0 )); then
+        python3 -c '
+import pathlib, re, shutil, sys
+
+app = pathlib.Path(sys.argv[1])
+keep_n = int(sys.argv[2])
+src_dir = app / "Contents/Resources/src"
+gv_file = src_dir / "GameVersions.lua"
+tree_root = src_dir / "TreeData"
+
+if gv_file.exists() and tree_root.exists():
+    gv = gv_file.read_text(encoding="utf-8")
+    m = re.search(r"treeVersionList\s*=\s*\{(.*?)\}", gv, flags=re.DOTALL)
+    if m:
+        all_vers = [v for v in re.findall(r"\"([^\"]+)\"", m.group(1)) if (tree_root / v).is_dir()]
+        # Group by major_minor prefix (e.g. "3_27" from "3_27_ruthless", or "0_5")
+        majors = []
+        for v in all_vers:
+            base = "_".join(v.split("_")[:2])
+            if base not in majors:
+                majors.append(base)
+        keep_majors = set(majors[-keep_n:])
+        kept_vers = [v for v in all_vers if "_".join(v.split("_")[:2]) in keep_majors]
+        new_list = "treeVersionList = { " + ", ".join(f"\"{v}\"" for v in kept_vers) + " }"
+        gv = gv[:m.start()] + new_list + gv[m.end():]
+        # Update defaultTreeVersion safely to index 1
+        gv = re.sub(r"defaultTreeVersion\s*=\s*treeVersionList\[\d+\]", "defaultTreeVersion = treeVersionList[1]", gv)
+        gv_file.write_text(gv, encoding="utf-8")
+
+        removed_dirs, freed = 0, 0
+        for d in tree_root.iterdir():
+            if d.is_dir() and d.name not in kept_vers:
+                freed += sum(f.stat().st_size for f in d.rglob("*") if f.is_file() and not f.is_symlink())
+                shutil.rmtree(d)
+                removed_dirs += 1
+        print(f"Kept latest {keep_n} tree eras ({sorted(keep_majors)}); pruned {removed_dirs} legacy dirs ({freed/1048576:.1f} MB freed)")
+' "$app_path" "$KEEP_TREES"
+    fi
+
+    # Deduplicate identical assets across TreeData versions via hardlinks
+    python3 -c '
+import hashlib, os, pathlib, sys
+hashes, saved, count = {}, 0, 0
+for f in sorted((pathlib.Path(sys.argv[1]) / "Contents/Resources").rglob("*")):
+    if f.is_file() and not f.is_symlink() and f.stat().st_size >= 4096:
+        h = hashlib.sha256(f.read_bytes()).hexdigest()
+        if h in hashes and f.resolve() != hashes[h].resolve():
+            saved += f.stat().st_size; count += 1
+            rel_target = os.path.relpath(hashes[h], start=f.parent)
+            f.unlink(); os.symlink(rel_target, f)
+        else:
+            hashes[h] = f
+print(f"Deduplicated {count} files ({saved / 1048576:.1f} MB saved)")
+' "$app_path"
+
     macos/sign.sh "$app_path"
     codesign --verify --deep --strict --verbose=2 "$app_path"
 

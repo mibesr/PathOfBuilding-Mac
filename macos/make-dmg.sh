@@ -61,7 +61,7 @@ hdiutil create \
     -volname "$VOLUME_NAME" \
     -srcfolder "$STAGING_DIR" \
     -ov \
-    -format UDZO \
+    -format ULFO \
     -fs HFS+ \
     "$OUTPUT_DMG" >/dev/null
 

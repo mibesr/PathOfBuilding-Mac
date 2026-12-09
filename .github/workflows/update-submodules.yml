@@ -46,7 +46,7 @@ jobs:
       - name: Commit and push submodules if updated
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           if ! git diff --quiet PathOfBuilding PathOfBuilding-PoE2; then
             POE1_VER=$(grep -oE 'number="[^"]+"' PathOfBuilding/manifest.xml | head -n 1 | cut -d'"' -f2)

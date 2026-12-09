@@ -960,20 +960,7 @@ do
     DrawString = wrapDrawArg6(DrawString)
     DrawStringWidth = wrapDrawArg3(DrawStringWidth)
     DrawStringCursorIndex = wrapDrawArg3(DrawStringCursorIndex)
-    if type(DrawStringWidth) == "function" then
-        local origDSW = DrawStringWidth
-        DrawStringWidth = function(height, font, text, ...)
-            if isEnabled() and type(text) == "string" and #text > 0 and text:byte(1) < 128 then text = lookupDisplay(text) or text end
-            return origDSW(height, font, text, ...)
-        end
-    end
-    if type(DrawStringCursorIndex) == "function" then
-        local origDSCI = DrawStringCursorIndex
-        DrawStringCursorIndex = function(height, font, text, ...)
-            if isEnabled() and type(text) == "string" and #text > 0 and text:byte(1) < 128 then text = lookupDisplay(text) or text end
-            return origDSCI(height, font, text, ...)
-        end
-    end
+
 
     if type(Paste) == "function" then
         local origPaste = Paste

@@ -92,12 +92,13 @@ jobs:
           ./build-local.sh "${{ matrix.app.id }}" "${{ matrix.arch.name }}"
 
       - name: Notarize and staple
-        if: ${{ inputs.is_release && secrets.MACOS_CERT_P12_BASE64 != '' }} && env.APPLE_ID != ''
+        if: ${{ inputs.is_release }}
         env:
           CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           NOTARYTOOL_PROFILE: ci-notarytool
         run: |
+          if [[ -z "${CERT_P12_BASE64:-}" || -z "${APPLE_ID:-}" ]]; then echo "No notarization credentials configured; skipping notarize."; exit 0; fi
           xcrun notarytool store-credentials "ci-notarytool" \
               --apple-id "${{ secrets.APPLE_ID }}" \
               --team-id "7TVVHXAFFG" \

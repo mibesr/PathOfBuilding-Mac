@@ -456,7 +456,7 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
     end
 end
 
-local function installZipFromUrl(num, targetLocale, silentIfUpToDate)
+local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace)
     local n = tonumber(num) or DEFAULT_DATA_NUM
     local tag = "data-" .. tostring(n)
     local zipName = "PobTools-DataV2-" .. tostring(n) .. ".zip"
@@ -470,13 +470,15 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate)
             prefs.locale, prefs.last_active_locale = targetLocale, targetLocale
             savePrefs()
             loadDictionaries()
-            showNoticePopup("Language Switched", string.format("Switched to ^7%s (%s)^7 (version ^7%s^7 is up to date).\n\nPress ^7F2^7 to switch, ^7F3^7 to check updates.", label, targetLocale, tag))
+            if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
+            activeProgressPopup = nil
         end
         return
     end
 
     if not silentIfUpToDate then
-        showNoticePopup("Downloading Language Pack", string.format("Downloading ^7%s^7 for ^7%s (%s)^7...\n\nPlease wait a few seconds.", zipName, label, targetLocale), true)
+        local dlMsg = string.format("Downloading ^7%s^7 (%s)...", zipName, label)
+        if inPlace then updateNoticePopupMsg(dlMsg) else showNoticePopup("Downloading Language Pack", dlMsg .. "\n\nPlease wait a few seconds.", true) end
     end
     local tmpZip = I18N_DIR .. "/" .. zipName
     downloadAndExtractInBg(zipUrl, tmpZip, I18N_DIR, function(txt, pct)
@@ -497,19 +499,22 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate)
         loadDictionariesAsync(function(fn, idx, total)
             if not silentIfUpToDate then updateNoticePopupMsg(string.format("^7Loading %s (%d/%d)...^7", fn, idx, total)) end
         end, function()
-            if not silentIfUpToDate then
-                showNoticePopup("Language Pack Ready", string.format("Installed ^7%s^7 and switched to ^7%s (%s)^7.\n\nPress ^7F2^7 to switch languages, ^7F3^7 to check updates.", tag, label, targetLocale))
-            end
+            if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
+            activeProgressPopup = nil
+            updateWindowBadge()
         end)
     end)
 end
 
-local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate)
+local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate, inPlace)
     if isDownloadingPack then showNoticePopup("Language Pack", "Language pack download is already in progress, please wait..."); return end
     if type(launch) ~= "table" or type(launch.DownloadPage) ~= "function" then return end
     isDownloadingPack = true
     local label = getLocaleLabel(targetLocale)
-    if not silentIfUpToDate then showNoticePopup("Checking Language Pack", string.format("Checking latest language pack version for ^7%s (%s)^7...", label, targetLocale)) end
+    if not silentIfUpToDate then
+        local chkMsg = string.format("Checking update for ^7%s^7...", label)
+        if inPlace then updateNoticePopupMsg(chkMsg) else showNoticePopup("Checking Language Pack", chkMsg) end
+    end
     launch:DownloadPage(PROTO .. "://api." .. HOST .. "/repos/" .. PACK_REPO .. "/releases", function(response, errMsg)
         local latestNum = DEFAULT_DATA_NUM
         if not errMsg and type(response) == "table" and type(response.body) == "string" then
@@ -524,7 +529,7 @@ local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate)
             end
         end
         log("Resolved latest language pack number: " .. tostring(latestNum))
-        installZipFromUrl(latestNum, targetLocale, silentIfUpToDate)
+        installZipFromUrl(latestNum, targetLocale, silentIfUpToDate, inPlace)
     end, { header = "User-Agent: PathOfBuilding-Mac" })
 end
 
@@ -733,25 +738,67 @@ function PobToolsReverseText(text)
     return changed and table.concat(out, "\n") or text
 end
 
-function PobToolsSetLocale(loc)
+function PobToolsSetLocale(loc, inPlace)
     local prev = prefs.locale
-    if loc == "en" or loc == "off" then prefs.locale = "en"; savePrefs(); loadDictionaries(); return prev end
+    if loc == "en" or loc == "off" then
+        prefs.locale = "en"; savePrefs(); loadDictionaries()
+        if type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
+        activeProgressPopup = nil
+        return prev
+    end
     if hasLocaleData(loc) then
         prefs.locale, prefs.last_active_locale = loc, loc; savePrefs()
-        showNoticePopup("Switching Language", string.format("Loading ^7%s (%s)^7...\n\nPlease wait a few seconds.", getLocaleLabel(loc), loc), true)
-        loadDictionariesAsync(function(fn, idx, total) updateNoticePopupMsg(string.format("^7Loading %s (%d/%d)...^7", fn, idx, total)) end,
-            function() showNoticePopup("Language Switched", string.format("Switched to ^7%s (%s)^7.\n\nPress ^7F2^7 to switch, ^7F3^7 to check updates.", getLocaleLabel(loc), loc)) end)
-    else downloadAndSwitchLocale(loc, false) end
+        local initMsg = string.format("Loading ^7%s (%s)^7...", getLocaleLabel(loc), loc)
+        if inPlace then updateNoticePopupMsg(initMsg) else showNoticePopup("Switching Language", initMsg, true) end
+        loadDictionariesAsync(
+            function(fn, idx, total) updateNoticePopupMsg(string.format("^7Loading %s (%d/%d)...^7", fn, idx, total)) end,
+            function()
+                if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
+                activeProgressPopup = nil
+                updateWindowBadge()
+            end
+        )
+    else
+        downloadAndSwitchLocale(loc, false, inPlace)
+    end
     return prev
 end
 
+local function openLocaleSelectorPopup()
+    if type(main) ~= "table" or type(main.OpenPopup) ~= "function" or type(new) ~= "function" then
+        local nextIdx = 1
+        for i, item in ipairs(LOCALES) do if item.id == prefs.locale then nextIdx = (i % #LOCALES) + 1 break end end
+        PobToolsSetLocale(LOCALES[nextIdx].id)
+        return
+    end
+    if type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
+    local controls = {
+        msg = new("LabelControl"):LabelControl(nil, { 0, 26, 0, 16 }, "^7Select Display Language (F2)"),
+    }
+    for i, item in ipairs(LOCALES) do
+        local isCur = (item.id == prefs.locale)
+        local btnLabel = isCur and ("^2✓ " .. item.name .. "^7") or item.name
+        controls["lang_" .. i] = new("ButtonControl"):ButtonControl(nil, { 0, 24 + i * 32, 220, 24 }, btnLabel, function()
+            if item.id == prefs.locale or item.id == "en" then
+                main:ClosePopup()
+                if item.id ~= prefs.locale then PobToolsSetLocale(item.id) end
+                return
+            end
+            for j = 1, #LOCALES do controls["lang_" .. j].enabled = false end
+            activeProgressPopup = type(main.popups) == "table" and main.popups[1] or nil
+            PobToolsSetLocale(item.id, true)
+        end)
+    end
+    controls.cancel = new("ButtonControl"):ButtonControl(nil, { 0, 32 + (#LOCALES + 1) * 32, 100, 22 }, "Cancel", function()
+        activeProgressPopup = nil
+        main:ClosePopup()
+    end)
+    main:OpenPopup(280, 72 + (#LOCALES + 1) * 32, "Language / 语言设置", controls, "cancel")
+end
+
 function PobToolsCycleLocale()
-    local nextIdx = 1
-    for i, item in ipairs(LOCALES) do if item.id == prefs.locale then nextIdx = (i % #LOCALES) + 1 break end end
-    local chosen = LOCALES[nextIdx]
-    PobToolsSetLocale(chosen.id)
-    log(string.format("Requested language switch to %s (%s)", chosen.name, chosen.id))
-    return chosen.id, chosen.name
+    openLocaleSelectorPopup()
+    return prefs.locale, getLocaleLabel(prefs.locale)
 end
 
 function PobToolsSetTranslate(enabled)

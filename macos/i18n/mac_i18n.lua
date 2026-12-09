@@ -141,12 +141,6 @@ local function savePrefs()
     if f then f:write(dkjson.encode(prefs, { indent = true })) f:close() end
 end
 
-local function updateWindowBadge()
-    if type(SetWindowTitle) == "function" then
-        local base = GAME == "poe2" and "Path of Building - PoE2" or "Path of Building"
-        SetWindowTitle(isEnabled() and string.format("%s [%s]", base, getLocaleLabel(prefs.locale)) or base)
-    end
-end
 
 local function hasLocaleData(locId)
     if locId == "en" or locId == "off" or locId == "" then return true end
@@ -173,7 +167,6 @@ end
 
 local function showNoticePopup(title, msg, trackProgress)
     log(title .. ": " .. msg:gsub("\n", " "))
-    if type(SetWindowTitle) == "function" then SetWindowTitle("Path of Building - " .. title) end
     activeProgressPopup = nil
     if type(main) == "table" and type(main.OpenMessagePopup) == "function" then
         if type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
@@ -457,7 +450,7 @@ end
 local function prepareLoadContext()
     resetAllTables()
     asyncLoadTask = nil
-    if not isEnabled() then updateWindowBadge() return nil end
+    if not isEnabled() then return nil end
     local baseDir = DATA_DIR .. "/" .. GAME .. "/" .. prefs.locale
     local meta = readJsonFile(baseDir .. "/meta.json")
     if not meta then log("Dictionary meta.json missing for " .. prefs.locale) return nil end
@@ -472,7 +465,6 @@ local function loadDictionaries()
     if not baseDir then return not isEnabled() end
     for _, fileName in ipairs(loadOrder) do ingestDictionaryFile(baseDir, fileName, blacklist) end
     loadAuxiliaryTables(baseDir, meta)
-    updateWindowBadge()
     log(string.format("Loaded %d entries for %s (%s)", dictLoadedCount, GAME, prefs.locale))
     startPassiveTreeWarmup()
     return dictLoadedCount > 0
@@ -581,14 +573,12 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
     local tmpZip = I18N_DIR .. "/" .. zipName
     downloadAndExtractInBg(zipUrl, tmpZip, I18N_DIR, function(txt, pct)
         if silentIfUpToDate then return end
-        if type(SetWindowTitle) == "function" then SetWindowTitle("Path of Building - Downloading (" .. (pct and (pct .. "%") or txt) .. ")") end
         updateNoticePopupMsg("^7" .. txt .. "^7")
     end, function()
         if not silentIfUpToDate then updateNoticePopupMsg("^7" .. uiStr(targetLocale, "extract") .. "^7") end
     end, function(ok, dlErr)
         isDownloadingPack = false
         if not ok then
-            updateWindowBadge()
             if not silentIfUpToDate then
                 local errText = "^7" .. string.format(uiStr(targetLocale, "failed"), tostring(dlErr or "Unknown error")) .. "^7"
                 if activeProgressPopup then
@@ -607,7 +597,6 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
         end, function()
             if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
             activeProgressPopup = nil
-            updateWindowBadge()
         end)
     end)
 end
@@ -879,7 +868,6 @@ function PobToolsSetLocale(loc, inPlace)
             function()
                 if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
                 activeProgressPopup = nil
-                updateWindowBadge()
                 log(string.format("Switched to %s in %.1f ms", loc, (os.clock() - tStart) * 1000))
             end
         )
@@ -1004,7 +992,6 @@ local function stepAsyncLoad()
     if t.idx > #t.loadOrder then
         asyncLoadTask = nil
         if t.meta then loadAuxiliaryTables(t.baseDir, t.meta) end
-        updateWindowBadge()
         log(string.format("Loaded %d entries for %s (%s)", dictLoadedCount, GAME, prefs.locale))
         startPassiveTreeWarmup()
         if t.onDone then t.onDone() end
@@ -1041,6 +1028,27 @@ do
             return (isEnabled() and type(raw) == "string" and raw:find("[\128-\255]")) and PobToolsReverseText(raw) or raw
         end
     end
+end
+
+local LOCALE_SHORT = {
+    ["en"]     = "⊕ EN",
+    ["zh-rCN"] = "⊕ 简",
+    ["zh-rTW"] = "⊕ 繁",
+    ["ko-KR"]  = "⊕ 한",
+}
+
+local function ensureNativeLangButton()
+    if type(main) ~= "table" or type(main.controls) ~= "table" or type(new) ~= "function" then return end
+    if main.controls.i18nLangBtn then return end
+    local anchorCtrl = main.controls.about or main.controls.options
+    if not anchorCtrl then return end
+    local btn = new("ButtonControl"):ButtonControl({ "LEFT", anchorCtrl, "RIGHT" }, { 116, 0, 44, 20 }, function()
+        return LOCALE_SHORT[prefs.locale] or LOCALE_SHORT["en"]
+    end, function()
+        PobToolsCycleLocale()
+    end)
+    btn.tooltipText = "Language / 语言设置 (F2)"
+    main.controls.i18nLangBtn = btn
 end
 
 -- Handle localization hotkeys: F2/Ctrl+L (selector), F3 (update check), F4 (CPU/memory/cache diagnostics).
@@ -1115,7 +1123,11 @@ function M.onAfterLaunch()
     if type(launch) ~= "table" then return end
     if type(launch.OnFrame) == "function" then
         local origOnFrame = launch.OnFrame
-        launch.OnFrame = function(self, ...) stepAsyncLoad() return origOnFrame(self, ...) end
+        launch.OnFrame = function(self, ...)
+            stepAsyncLoad()
+            ensureNativeLangButton()
+            return origOnFrame(self, ...)
+        end
     end
     if type(launch.OnKeyDown) == "function" then
         local origOnKeyDown = launch.OnKeyDown
@@ -1134,7 +1146,6 @@ function M.onAfterLaunch()
                 local ok, runErr = pcall(chunk)
                 if not ok then log("poecharm_inject.lua runtime error: " .. tostring(runErr)) end
             else log("poecharm_inject.lua not loaded: " .. tostring(err)) end
-            updateWindowBadge()
             if isEnabled() then downloadAndSwitchLocale(prefs.locale, hasLocaleData(prefs.locale)) end
         end
     end

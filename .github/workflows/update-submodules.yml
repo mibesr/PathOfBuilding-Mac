@@ -62,9 +62,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          UPSTREAM_INFO=$(gh api repos/Hsiung-Shao/PobTools-zh/commits/main --jq '{sha: .sha[0:7], full_sha: .sha, msg: (.commit.message | split("\n")[0]), date: .commit.committer.date}')
+          UPSTREAM_INFO=$(gh api repos/Hsiung-Shao/PobTools-zh/commits/main --jq '{sha: .sha[0:7], url: .html_url, msg: (.commit.message | split("\n")[0]), date: .commit.committer.date}')
           SHORT_SHA=$(echo "$UPSTREAM_INFO" | jq -r '.sha')
-          FULL_SHA=$(echo "$UPSTREAM_INFO" | jq -r '.full_sha')
+          COMMIT_URL=$(echo "$UPSTREAM_INFO" | jq -r '.url')
           COMMIT_MSG=$(echo "$UPSTREAM_INFO" | jq -r '.msg')
           COMMIT_DATE=$(echo "$UPSTREAM_INFO" | jq -r '.date')
 
@@ -80,7 +80,7 @@ jobs:
 
 > ${COMMIT_MSG}
 
-- **Commit URL**: https://github.com{FULL_SHA}
+- **Commit URL**: ${COMMIT_URL}
 - **Action**: Local files were **not** overwritten. After reviewing the upstream diff, run \`./build-local.sh --sync-i18n\` manually if needed."
           else
             echo "Notification issue for ${SHORT_SHA} already exists."

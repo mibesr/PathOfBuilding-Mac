@@ -1,9 +1,12 @@
-name: Reusable Multi-Platform Build
+name: Build
 
 on:
+  push:
+    branches: [master, main]
+  pull_request:
   workflow_call:
     inputs:
-      mac_version:
+      release_version:
         type: string
         default: "dev"
       is_release:
@@ -19,9 +22,12 @@ on:
       NOTARYTOOL_PASSWORD:
         required: false
 
+permissions:
+  contents: read
+
 jobs:
   build-macos:
-    name: ${{ matrix.app.name }} (${{ matrix.arch.name }})
+    name: ${{ matrix.app.name }} (macOS ${{ matrix.arch.name }})
     runs-on: ${{ matrix.arch.runs_on }}
     timeout-minutes: 90
 
@@ -79,7 +85,7 @@ jobs:
 
       - name: Build, prune, sign, and package DMG
         env:
-          POB_MAC_VERSION: ${{ inputs.mac_version }}
+          POB_MAC_VERSION: ${{ inputs.release_version || 'dev' }}
           POB_KEEP_TREES: "2"
           IS_RELEASE: ${{ inputs.is_release }}
           CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}

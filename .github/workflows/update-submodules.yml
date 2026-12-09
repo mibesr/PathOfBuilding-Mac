@@ -74,14 +74,9 @@ jobs:
           EXISTING=$(gh issue list --state all --search "\"${ISSUE_TITLE}\" in:title" --json number --jq 'length')
 
           if [ "$EXISTING" -eq 0 ]; then
-            gh issue create \
-              --title "$ISSUE_TITLE" \
-              --body "Upstream \`Hsiung-Shao/PobTools-zh\` has a new commit on \`main\` (\`${SHORT_SHA}\`, ${COMMIT_DATE}):
-
-> ${COMMIT_MSG}
-
-- **Commit URL**: ${COMMIT_URL}
-- **Action**: Local files were **not** overwritten. After reviewing the upstream diff, run \`./build-local.sh --sync-i18n\` manually if needed."
+            BODY=$(printf 'Upstream `Hsiung-Shao/PobTools-zh` has a new commit on `main` (`%s`, %s):\n\n> %s\n\n- **Commit URL**: %s\n- **Action**: Local files were **not** overwritten. After reviewing the upstream diff, run `./build-local.sh --sync-i18n` manually if needed.' \
+              "$SHORT_SHA" "$COMMIT_DATE" "$COMMIT_MSG" "$COMMIT_URL")
+            gh issue create --title "$ISSUE_TITLE" --body "$BODY"
           else
             echo "Notification issue for ${SHORT_SHA} already exists."
           fi

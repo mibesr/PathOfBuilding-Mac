@@ -541,8 +541,7 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
     if localNum >= n and hasLocaleData(targetLocale) then
         isDownloadingPack = false
         log(string.format("Language pack %s for %s is already up to date", tag, targetLocale))
-        log(string.format("Downloading pack: %s (%s)", tag, zipUrl))
-    if not silentIfUpToDate then
+        if not silentIfUpToDate then
             prefs.locale, prefs.last_active_locale = targetLocale, targetLocale
             savePrefs()
             loadDictionaries()
@@ -557,6 +556,7 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
         return
     end
 
+    log(string.format("Downloading pack: %s (%s)", tag, zipUrl))
     if not silentIfUpToDate then
         local dlMsg = "^7" .. string.format(uiStr(targetLocale, "dl"), tostring(n)) .. "^7"
         if inPlace or activeProgressPopup then

@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 jobs:
   update:
@@ -42,22 +43,45 @@ jobs:
             git -C PathOfBuilding-PoE2 checkout "$LATEST_POE2"
           fi
 
-      - name: Sync upstream PobTools-zh inject scripts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./build-local.sh --sync-i18n
-
-      - name: Commit and push if updated
+      - name: Commit and push submodules if updated
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@https://github.com"
 
-          if ! git diff --quiet PathOfBuilding PathOfBuilding-PoE2 macos/i18n; then
+          if ! git diff --quiet PathOfBuilding PathOfBuilding-PoE2; then
             POE1_VER=$(grep -oE 'number="[^"]+"' PathOfBuilding/manifest.xml | head -n 1 | cut -d'"' -f2)
             POE2_VER=$(grep -oE 'number="[^"]+"' PathOfBuilding-PoE2/manifest.xml | head -n 1 | cut -d'"' -f2)
-            git add PathOfBuilding PathOfBuilding-PoE2 macos/i18n
+            git add PathOfBuilding PathOfBuilding-PoE2
             git commit -m "chore(submodules): bump PoE1 to ${POE1_VER}, PoE2 to ${POE2_VER}"
             git push
           else
             echo "Submodules are already up to date."
+          fi
+
+      - name: Check upstream PobTools-zh updates (notify only, no overwrite)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          UPSTREAM_INFO=$(gh api repos/Hsiung-Shao/PobTools-zh/commits/main --jq '{sha: .sha[0:7], full_sha: .sha, msg: (.commit.message | split("\n")[0]), date: .commit.committer.date}')
+          SHORT_SHA=$(echo "$UPSTREAM_INFO" | jq -r '.sha')
+          FULL_SHA=$(echo "$UPSTREAM_INFO" | jq -r '.full_sha')
+          COMMIT_MSG=$(echo "$UPSTREAM_INFO" | jq -r '.msg')
+          COMMIT_DATE=$(echo "$UPSTREAM_INFO" | jq -r '.date')
+
+          [ -z "$SHORT_SHA" ] || [ "$SHORT_SHA" = "null" ] && exit 0
+
+          ISSUE_TITLE="[Upstream Notice] PobTools-zh updated (${SHORT_SHA})"
+          EXISTING=$(gh issue list --state all --search "\"${ISSUE_TITLE}\" in:title" --json number --jq 'length')
+
+          if [ "$EXISTING" -eq 0 ]; then
+            gh issue create \
+              --title "$ISSUE_TITLE" \
+              --body "Upstream \`Hsiung-Shao/PobTools-zh\` has a new commit on \`main\` (\`${SHORT_SHA}\`, ${COMMIT_DATE}):
+
+> ${COMMIT_MSG}
+
+- **Commit URL**: https://github.com{FULL_SHA}
+- **Action**: Local files were **not** overwritten. After reviewing the upstream diff, run \`./build-local.sh --sync-i18n\` manually if needed."
+          else
+            echo "Notification issue for ${SHORT_SHA} already exists."
           fi

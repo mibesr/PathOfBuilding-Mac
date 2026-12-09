@@ -311,7 +311,9 @@ local function loadAuxiliaryTables(baseDir, meta)
         "passives_by_id.json", "affixes_by_id.json", "gems_desc_by_id.json",
         "mod_stats_by_id.json", "passive_stats_by_id.json", "gem_names_by_id.json",
         "ascendancy_by_id.json", "stats_by_id.json", "ggpk_groups.json",
-        "affixes.json", "anoint.json", "legion.json", "tattoo.json", "title_words.json"
+        "affixes.json", "anoint.json", "legion.json", "tattoo.json", "title_words.json",
+        "pob_manual.json", "ui_tooltips.json", "unique_flavour.json",
+        "gem_names.json", "gem_names_nonactive.json", "gem_names_support.json", "stat_wrappers.json"
     }) do candidates[#candidates + 1] = f end
 
     for _, fileName in ipairs(candidates) do

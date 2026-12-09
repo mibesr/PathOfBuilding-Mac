@@ -10,6 +10,8 @@
 --      and incrementally pre-warms passive tree translations to prevent search stalls.
 --   5. Bridges Cocoa GLFWContentView insertText:replacementRange: via LuaJIT FFI for CJK/Hangul IME input.
 local dkjson = require("dkjson")
+local utils = require("i18n/i18n_utils")
+local macPlatform = utils.IS_MAC and require("i18n/mac_platform") or nil
 local ok_utf8, lua_utf8 = pcall(require, "lua-utf8")
 if ok_utf8 and type(lua_utf8) == "table" and type(_G.utf8) ~= "table" then _G.utf8 = lua_utf8 end
 
@@ -93,55 +95,25 @@ local function uiStr(locId, key)
     return tbl[key] or UI_STRINGS["en"][key] or ""
 end
 
--- Detect whether the running bundle targets PoE1 or PoE2 from env vars, user dir, or manifest.xml.
-local function detectGame()
-    local env = os.getenv("POB_GAME")
-    if env == "poe1" or env == "poe2" then return env end
-    if (os.getenv("POB_MAC_USER_DIR") or ""):find("PoE2", 1, true) then return "poe2" end
-    local f = io.open("manifest.xml", "r")
-    if f then
-        local ver = f:read("*a"):match('<Version[^>]*number="([^"]+)"')
-        f:close()
-        if ver and ver:match("^0%.") then return "poe2" end
-    end
-    return "poe1"
-end
-
-local GAME = detectGame()
-local USER_DIR = os.getenv("POB_MAC_USER_DIR") or "."
+local GAME = utils.detectGame()
+local USER_DIR = utils.resolveUserDir(GAME)
 local I18N_DIR = USER_DIR .. "/pob-i18n"
 local DATA_DIR = I18N_DIR .. "/Data"
 local PREFS_FILE = I18N_DIR .. "/prefs.json"
 
--- Note: Called before Modules/Common.lua loads, so we recursively build parent segments via raw MakeDir.
-local function ensureDir(path)
-    if type(MakeDir) ~= "function" then return end
-    local acc = path:sub(1, 1) == "/" and "/" or ""
-    for seg in path:gmatch("([^/]+)") do
-        acc = (acc == "/" or acc == "") and (acc .. seg) or (acc .. "/" .. seg)
-        MakeDir(acc)
-    end
-end
-ensureDir(I18N_DIR)
-ensureDir(DATA_DIR)
+utils.ensureDir(I18N_DIR)
+utils.ensureDir(DATA_DIR)
 
 local prefs = { locale = os.getenv("POB_LOCALE") or "en", last_active_locale = "zh-rCN", data_num = 0 }
 do
-    local f = io.open(PREFS_FILE, "r")
-    if f then
-        local ok, decoded = pcall(dkjson.decode, f:read("*a"))
-        f:close()
-        if ok and type(decoded) == "table" then for k, v in pairs(decoded) do prefs[k] = v end end
-    end
+    local decoded = utils.readJsonFile(PREFS_FILE)
+    if decoded then for k, v in pairs(decoded) do prefs[k] = v end end
     if os.getenv("POB_LOCALE") then prefs.locale = os.getenv("POB_LOCALE") end
 end
 
 local function isEnabled() return prefs.locale ~= "en" and prefs.locale ~= "off" and prefs.locale ~= "" end
 
-local function savePrefs()
-    local f = io.open(PREFS_FILE, "w")
-    if f then f:write(dkjson.encode(prefs, { indent = true })) f:close() end
-end
+local function savePrefs() utils.writeJsonFile(PREFS_FILE, prefs) end
 
 
 local function hasLocaleData(locId)
@@ -179,72 +151,9 @@ local function showNoticePopup(title, msg, trackProgress)
     end
 end
 
-local function stripColors(text)
-    if type(text) ~= "string" then return "", "" end
-    local leading = text:match("^(%^x%x%x%x%x%x%x)") or text:match("^(%^%d)") or ""
-    return (text:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", "")), leading
-end
-
-local function normSpace(str) return (str:match("^%s*(.-)%s*$") or str):gsub("%s+", " ") end
-
--- Compile a numeric placeholder template ("{0}" or "#") into a Lua pattern with capture slot mapping.
-local function compileTemplate(enKey, trVal)
-    if not (enKey:find("{%d+}") or enKey:find("#", 1, true)) then return nil end
-    local slots = {}
-    local pat = enKey:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("{(%d+)}", function(idx)
-        slots[#slots + 1] = tonumber(idx)
-        return "([%+%-]?%d+%.?%d*)"
-    end)
-    if #slots == 0 then
-        local seq = 0
-        pat = pat:gsub("#", function() slots[#slots + 1] = seq seq = seq + 1 return "([%+%-]?%d+%.?%d*)" end)
-    end
-    return { pat = "^" .. pat .. "$", lowerPat = "^" .. pat:lower() .. "$", tmpl = trVal, slots = slots }
-end
-
--- Partition regex templates by uppercase first ASCII character ('A'-'Z', or '#' for digits/symbols)
--- to avoid scanning thousands of patterns sequentially on every uncached string lookup.
-local function getBucketKey(str)
-    local b = (str:match("^%s*(.-)%s*$") or str):byte(1)
-    if not b then return "#" end
-    if b >= 65 and b <= 90 then return string.char(b) end
-    if b >= 97 and b <= 122 then return string.char(b - 32) end
-    return "#"
-end
-
-local function tryMatchList(text, lowerText, list)
-    if not list then return nil end
-    for i = 1, #list do
-        local item = list[i]
-        local caps = { text:match(item.pat) }
-        if (#caps == 0 or caps[1] == nil) and item.lowerPat then caps = { lowerText:match(item.lowerPat) } end
-        if #caps > 0 and caps[1] ~= nil then
-            local byIdx = {}
-            for s = 1, #item.slots do byIdx[item.slots[s]] = caps[s] or "" end
-            local res = item.tmpl:gsub("{(%d+)}", function(idx) return byIdx[tonumber(idx)] or "" end)
-            if res == item.tmpl and item.tmpl:find("#", 1, true) then
-                local k = 0
-                res = item.tmpl:gsub("#", function() k = k + 1 return caps[k] or "" end)
-            end
-            return res
-        end
-    end
-    return nil
-end
-
-local function extractJsonVal(v)
-    return type(v) == "string" and v or (type(v) == "table" and (v["翻譯"] or v.translation or v.zh) or nil)
-end
-
-local function readJsonFile(path)
-    local f = io.open(path, "r")
-    if not f then return nil end
-    local raw = f:read("*a")
-    f:close()
-    if raw:sub(1, 3) == "\239\187\191" then raw = raw:sub(4) end
-    local ok, data = pcall(dkjson.decode, raw)
-    return ok and type(data) == "table" and data or nil
-end
+local stripColors, normSpace = utils.stripColors, utils.normSpace
+local compileTemplate, getBucketKey, tryMatchList = utils.compileTemplate, utils.getBucketKey, utils.tryMatchList
+local extractJsonVal, readJsonFile = utils.extractJsonVal, utils.readJsonFile
 
 -- Core translation tables & multi-tier lookup caches (cleared atomically in resetAllTables):
 --   dictMerged / dictMergedLower : exact and case-insensitive English -> Localized lookup
@@ -523,9 +432,9 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
         if err then os.remove(zipPath) return false, err:msg()
         elseif code ~= 200 then os.remove(zipPath) return false, "HTTP " .. tostring(code) end
         PobToolsDownloadStage()
-        local okExec = os.execute(string.format('unzip -oq %q -d %q', zipPath, destDir))
+        local okExtract, extractErr = require("i18n/i18n_utils").extractZip(zipPath, destDir)
         os.remove(zipPath)
-        return (okExec == 0 or okExec == true), "Failed to extract zip"
+        return okExtract, extractErr or "Failed to extract zip"
     ]]
     _G.PobToolsDownloadProgress = function(now, tot)
         if not onProgress then return end
@@ -535,7 +444,7 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
         else onProgress(string.format("%.1f MB", now / 1048576), nil) end
     end
     _G.PobToolsDownloadStage = function() if onStage then onStage() end end
-    local id = LaunchSubScript(script, "", "ConPrintf,PobToolsDownloadProgress,PobToolsDownloadStage", url, zipPath, destDir, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false)
+    local id = LaunchSubScript(script, "", "ConPrintf,MakeDir,PobToolsDownloadProgress,PobToolsDownloadStage", url, zipPath, destDir, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false)
     if id and type(launch.RegisterSubScript) == "function" then
         launch:RegisterSubScript(id, function(ok, e) _G.PobToolsDownloadProgress, _G.PobToolsDownloadStage = nil, nil if onComplete then onComplete(ok, e) end end)
     elseif onComplete then
@@ -727,6 +636,16 @@ lookupRaw = function(english)
             lines[#lines + 1] = z or ln
         end
         if any then hit = table.concat(lines, "\n") end
+    end
+    if not hit then
+        local kPart, vPart = english:match("^([^:%c]+):%s+(.+)$")
+        if kPart and vPart and #kPart <= 40 then
+            local trK = lookupRaw(kPart)
+            local trV = lookupRaw(vPart)
+            if trK or trV then
+                hit = (trK or kPart) .. ": " .. (trV or vPart)
+            end
+        end
     end
     if not hit and english:find(" / ", 1, true) then
         local parts, any = {}, false
@@ -955,73 +874,8 @@ function PobToolsSetTranslate(enabled)
 end
 
 
-local pendingImeChars, imeHookInstalled, onCharHooked = {}, false, false
-
--- Swizzle GLFWContentView's Objective-C method `insertText:replacementRange:` via LuaJIT FFI:
--- GLFW drops non-ASCII characters committed by macOS CJK/Hangul IMEs and passes '?' to OnChar.
--- We intercept the NSString/NSAttributedString UTF-8 bytes here, queue multibyte characters into
--- `pendingImeChars`, and substitute them back inside `launch.OnChar` whenever key == '?'.
-local function installMacImeUtf8Bridge()
-    if not onCharHooked and type(launch) == "table" and type(launch.OnChar) == "function" then
-        local origOnChar = launch.OnChar
-        launch.OnChar = function(self, key, ...)
-            if key == "?" and #pendingImeChars > 0 then key = table.remove(pendingImeChars, 1) end
-            return origOnChar(self, key, ...)
-        end
-        onCharHooked = true
-        log("Hooked launch.OnChar successfully")
-    end
-    if imeHookInstalled or type(jit) ~= "table" then return end
-    local ok, ffi = pcall(require, "ffi")
-    if not ok or not ffi or ffi.os ~= "OSX" then return end
-    pcall(ffi.cdef, [[
-        typedef void *objc_id; typedef void *objc_sel; typedef void *objc_cls; typedef void *objc_method; typedef void (*objc_imp)(void);
-        objc_cls objc_getClass(const char *name); objc_sel sel_registerName(const char *str);
-        objc_method class_getInstanceMethod(objc_cls cls, objc_sel name);
-        objc_imp method_getImplementation(objc_method m); objc_imp method_setImplementation(objc_method m, objc_imp imp);
-        void objc_msgSend(void);
-    ]])
-    local okObjc, objc = pcall(ffi.load, "objc")
-    if not okObjc or not objc then return end
-    local cls = objc.objc_getClass("GLFWContentView")
-    if cls == nil then return end
-    local method = objc.class_getInstanceMethod(cls, objc.sel_registerName("insertText:replacementRange:"))
-    if method == nil then return end
-    local origImp = objc.method_getImplementation(method)
-    if origImp == nil then return end
-
-    local fnType = ffi.typeof("void (*)(objc_id, objc_sel, objc_id, unsigned long, unsigned long)")
-    local uOrig = ffi.new("union { objc_imp imp; void (*fn)(objc_id, objc_sel, objc_id, unsigned long, unsigned long); }")
-    uOrig.imp = origImp
-    local origFn = uOrig.fn
-    local selResponds, selString, selUTF8 = objc.sel_registerName("respondsToSelector:"), objc.sel_registerName("string"), objc.sel_registerName("UTF8String")
-    local uMsg = ffi.new("union { objc_imp raw; bool (*responds)(objc_id, objc_sel, objc_sel); objc_id (*getId)(objc_id, objc_sel); const char *(*getCStr)(objc_id, objc_sel); }")
-    uMsg.raw = objc.objc_msgSend
-
-    local cb = ffi.cast(fnType, function(self, cmd, strObj, loc, len)
-        if strObj ~= nil then
-            local target = uMsg.responds(strObj, selResponds, selString) and uMsg.getId(strObj, selString) or strObj
-            if target ~= nil and uMsg.responds(target, selResponds, selUTF8) then
-                local cstr = uMsg.getCStr(target, selUTF8)
-                if cstr ~= nil then
-                    for ch in ffi.string(cstr):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-                        if ch:byte(1) >= 128 then pendingImeChars[#pendingImeChars + 1] = ch end
-                    end
-                end
-            end
-        end
-        origFn(self, cmd, strObj, loc, len)
-    end)
-
-    local uSet = ffi.new("union { objc_imp imp; void (*fn)(objc_id, objc_sel, objc_id, unsigned long, unsigned long); }")
-    uSet.fn = cb
-    objc.method_setImplementation(method, uSet.imp)
-    _G._pobMacImeInsertCb, imeHookInstalled = cb, true
-    log("Installed macOS Cocoa IME UTF-8 bridge")
-end
-
 local function stepAsyncLoad()
-    if not imeHookInstalled or not onCharHooked then installMacImeUtf8Bridge() end
+    if macPlatform then macPlatform.ensureImeBridge(log) end
     if not asyncLoadTask then stepPassiveTreeWarmup() return end
     local t = asyncLoadTask
     if t.idx > #t.loadOrder then
@@ -1093,43 +947,10 @@ end
 
 -- Handle localization hotkeys: F2/Ctrl+L (selector), F3 (update check), F4 (CPU/memory/cache diagnostics).
 local function handleI18nHotkey(key)
-    local mod = type(IsKeyDown) == "function" and (IsKeyDown("CTRL") or (pcall(IsKeyDown, "LMETA") and IsKeyDown("LMETA")) or (pcall(IsKeyDown, "RMETA") and IsKeyDown("RMETA")))
+    local mod = utils.isPrimaryModDown()
     if key == "F2" or ((key == "l" or key == "L") and mod) then PobToolsCycleLocale(); return true end
     if key == "F4" then
-        local cpuStr = "N/A"
-        local okFfi, ffi = pcall(require, "ffi")
-        if okFfi and ffi then
-            if not _G._pobRusageCdef then
-                _G._pobRusageCdef = true
-                pcall(ffi.cdef, [[
-                typedef struct { long tv_sec; int tv_usec; } pob_timeval;
-                typedef struct {
-                    pob_timeval ru_utime; pob_timeval ru_stime;
-                    long ru_maxrss; long ru_ixrss; long ru_idrss; long ru_isrss;
-                    long ru_minflt; long ru_majflt; long ru_nswap; long ru_inblock;
-                    long ru_oublock; long ru_msgsnd; long ru_msgrcv; long ru_nsignals;
-                    long ru_nvcsw; long ru_nivcsw;
-                } pob_rusage;
-                int getrusage(int who, pob_rusage *usage);
-                int gettimeofday(pob_timeval *tv, void *tz);
-            ]])
-            end
-            local ru, tv = ffi.new("pob_rusage"), ffi.new("pob_timeval")
-            if ffi.C.getrusage(0, ru) == 0 and ffi.C.gettimeofday(tv, nil) == 0 then
-                local cpuNow = tonumber(ru.ru_utime.tv_sec) + tonumber(ru.ru_utime.tv_usec) * 1e-6
-                             + tonumber(ru.ru_stime.tv_sec) + tonumber(ru.ru_stime.tv_usec) * 1e-6
-                local wallNow = tonumber(tv.tv_sec) + tonumber(tv.tv_usec) * 1e-6
-                local rssMB = tonumber(ru.ru_maxrss) / 1048576
-                local prev = _G._pobPerfSnap
-                if prev and (wallNow - prev.wall) > 0.05 then
-                    local pct = ((cpuNow - prev.cpu) / (wallNow - prev.wall)) * 100
-                    cpuStr = string.format("%.1f%% (PeakRSS: %.1f MB)", pct, rssMB)
-                else
-                    cpuStr = string.format("baseline set (PeakRSS: %.1f MB)", rssMB)
-                end
-                _G._pobPerfSnap = { cpu = cpuNow, wall = wallNow }
-            end
-        end
+        local cpuStr = utils.samplePosixProcessStats()
         local memMB = collectgarbage("count") / 1024
         local dCnt, lCnt, idCnt = 0, 0, 0
         for _ in pairs(displayCache) do dCnt = dCnt + 1 end

@@ -536,12 +536,11 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
     local localNum = tonumber(prefs.data_num) or 0
     local packTitle = uiStr(targetLocale, "packTitle")
 
-    log(string.format("Resolved pack: tag=%s | local=data-%d | url=%s", tag, localNum, zipUrl))
-
     if localNum >= n and hasLocaleData(targetLocale) then
         isDownloadingPack = false
         log(string.format("Language pack %s for %s is already up to date", tag, targetLocale))
-        if not silentIfUpToDate then
+        log(string.format("Downloading pack: %s (%s)", tag, zipUrl))
+    if not silentIfUpToDate then
             prefs.locale, prefs.last_active_locale = targetLocale, targetLocale
             savePrefs()
             loadDictionaries()

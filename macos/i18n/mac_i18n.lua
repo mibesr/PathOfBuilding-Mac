@@ -19,6 +19,46 @@ local function getLocaleLabel(locId)
     return tostring(locId)
 end
 
+local UI_STRINGS = {
+    ["en"] = {
+        select   = "Select Display Language (F2)",
+        checking = "Checking update...",
+        dl       = "Downloading Language Pack (v%s)...",
+        extract  = "Extracting language pack...",
+        loading  = "Loading (%d/%d)...",
+        cancel   = "Cancel",
+    },
+    ["zh-rCN"] = {
+        select   = "选择显示语言 (F2)",
+        checking = "正在检查语言包更新...",
+        dl       = "正在下载语言包 (v%s)...",
+        extract  = "正在解压语言包...",
+        loading  = "正在加载词典 (%d/%d)...",
+        cancel   = "取消",
+    },
+    ["zh-rTW"] = {
+        select   = "選擇顯示語言 (F2)",
+        checking = "正在檢查語言包更新...",
+        dl       = "正在下載語言包 (v%s)...",
+        extract  = "正在解壓語言包...",
+        loading  = "正在載入詞典 (%d/%d)...",
+        cancel   = "取消",
+    },
+    ["ko-KR"] = {
+        select   = "표시 언어 선택 (F2)",
+        checking = "언어 팩 업데이트 확인 중...",
+        dl       = "언어 팩 다운로드 중 (v%s)...",
+        extract  = "언어 팩 압축 해제 중...",
+        loading  = "사전 불러오는 중 (%d/%d)...",
+        cancel   = "취소",
+    },
+}
+
+local function uiStr(locId, key)
+    local tbl = UI_STRINGS[locId] or UI_STRINGS["en"]
+    return tbl[key] or UI_STRINGS["en"][key] or ""
+end
+
 local function detectGame()
     local env = os.getenv("POB_GAME")
     if env == "poe1" or env == "poe2" then return env end
@@ -86,13 +126,9 @@ local activeProgressPopup = nil
 local function updateNoticePopupMsg(msg)
     if activeProgressPopup and type(main) == "table" and type(main.popups) == "table" and main.popups[1] == activeProgressPopup then
         local ctrls = activeProgressPopup.controls
-        if type(ctrls) == "table" then
-            if ctrls.msg then ctrls.msg.label = msg return end
-            for _, c in pairs(ctrls) do
-                if type(c) == "table" and type(c.label) == "string" and (c.label:find("Please wait", 1, true) or c.label:find("%", 1, true) or c.label:find("MB", 1, true) or c.label:find("Extracting", 1, true) or c.label:find("Loading", 1, true)) then
-                    c.label = msg return
-                end
-            end
+        if type(ctrls) == "table" and ctrls.msg then
+            ctrls.msg.label = msg
+            return
         end
     end
     activeProgressPopup = nil
@@ -456,16 +492,20 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
     end
 end
 
-local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace)
+local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, resolvedZipUrl)
     local n = tonumber(num) or DEFAULT_DATA_NUM
     local tag = "data-" .. tostring(n)
     local zipName = "PobTools-DataV2-" .. tostring(n) .. ".zip"
-    local zipUrl = PROTO .. "://" .. HOST .. "/" .. PACK_REPO .. "/releases/download/" .. tag .. "/" .. zipName
-    local label = getLocaleLabel(targetLocale)
+    local zipUrl = (type(resolvedZipUrl) == "string" and resolvedZipUrl ~= "")
+        and resolvedZipUrl
+        or (PROTO .. "://" .. HOST .. "/" .. PACK_REPO .. "/releases/download/" .. tag .. "/" .. zipName)
     local localNum = tonumber(prefs.data_num) or 0
+
+    log(string.format("Resolved pack: tag=%s | local=data-%d | url=%s", tag, localNum, zipUrl))
 
     if localNum >= n and hasLocaleData(targetLocale) then
         isDownloadingPack = false
+        log(string.format("Language pack %s for %s is already up to date", tag, targetLocale))
         if not silentIfUpToDate then
             prefs.locale, prefs.last_active_locale = targetLocale, targetLocale
             savePrefs()
@@ -477,7 +517,7 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace)
     end
 
     if not silentIfUpToDate then
-        local dlMsg = string.format("Downloading ^7%s^7 (%s)...", zipName, label)
+        local dlMsg = "^7" .. string.format(uiStr(targetLocale, "dl"), tostring(n)) .. "^7"
         if inPlace then updateNoticePopupMsg(dlMsg) else showNoticePopup("Downloading Language Pack", dlMsg .. "\n\nPlease wait a few seconds.", true) end
     end
     local tmpZip = I18N_DIR .. "/" .. zipName
@@ -485,8 +525,8 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace)
         if silentIfUpToDate then return end
         if type(SetWindowTitle) == "function" then SetWindowTitle("Path of Building - Downloading (" .. (pct and (pct .. "%") or txt) .. ")") end
         updateNoticePopupMsg("^7" .. txt .. "^7")
-    end, function(stageTxt)
-        if not silentIfUpToDate then updateNoticePopupMsg("^7" .. stageTxt .. "^7") end
+    end, function()
+        if not silentIfUpToDate then updateNoticePopupMsg("^7" .. uiStr(targetLocale, "extract") .. "^7") end
     end, function(ok, dlErr)
         isDownloadingPack = false
         if not ok then
@@ -496,8 +536,8 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace)
         end
         prefs.data_num, prefs.locale, prefs.last_active_locale = n, targetLocale, targetLocale
         savePrefs()
-        loadDictionariesAsync(function(fn, idx, total)
-            if not silentIfUpToDate then updateNoticePopupMsg(string.format("^7Loading %s (%d/%d)...^7", fn, idx, total)) end
+        loadDictionariesAsync(function(_, idx, total)
+            if not silentIfUpToDate then updateNoticePopupMsg("^7" .. string.format(uiStr(targetLocale, "loading"), idx, total) .. "^7") end
         end, function()
             if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
             activeProgressPopup = nil
@@ -510,26 +550,38 @@ local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate, inPlace)
     if isDownloadingPack then showNoticePopup("Language Pack", "Language pack download is already in progress, please wait..."); return end
     if type(launch) ~= "table" or type(launch.DownloadPage) ~= "function" then return end
     isDownloadingPack = true
-    local label = getLocaleLabel(targetLocale)
+    local apiUrl = PROTO .. "://api." .. HOST .. "/repos/" .. PACK_REPO .. "/releases"
+    log("Checking language pack releases API: " .. apiUrl)
     if not silentIfUpToDate then
-        local chkMsg = string.format("Checking update for ^7%s^7...", label)
+        local chkMsg = "^7" .. uiStr(targetLocale, "checking") .. "^7"
         if inPlace then updateNoticePopupMsg(chkMsg) else showNoticePopup("Checking Language Pack", chkMsg) end
     end
-    launch:DownloadPage(PROTO .. "://api." .. HOST .. "/repos/" .. PACK_REPO .. "/releases", function(response, errMsg)
-        local latestNum = DEFAULT_DATA_NUM
+    launch:DownloadPage(apiUrl, function(response, errMsg)
+        local latestNum, latestUrl = DEFAULT_DATA_NUM, nil
         if not errMsg and type(response) == "table" and type(response.body) == "string" then
             local ok, releases = pcall(dkjson.decode, response.body)
             if ok and type(releases) == "table" then
                 local maxFound = 0
                 for _, rel in ipairs(releases) do
                     local num = type(rel.tag_name) == "string" and tonumber(rel.tag_name:match("^data%-(%d+)$"))
-                    if num and num > maxFound then maxFound = num end
+                    if num and num > maxFound then
+                        maxFound = num
+                        if type(rel.assets) == "table" then
+                            for _, asset in ipairs(rel.assets) do
+                                if type(asset.browser_download_url) == "string" and asset.browser_download_url:match("%.zip$") then
+                                    latestUrl = asset.browser_download_url
+                                    break
+                                end
+                            end
+                        end
+                    end
                 end
                 if maxFound > 0 then latestNum = maxFound end
             end
+        elseif errMsg then
+            log("Releases API warning (falling back to default tag): " .. tostring(errMsg))
         end
-        log("Resolved latest language pack number: " .. tostring(latestNum))
-        installZipFromUrl(latestNum, targetLocale, silentIfUpToDate, inPlace)
+        installZipFromUrl(latestNum, targetLocale, silentIfUpToDate, inPlace, latestUrl)
     end, { header = "User-Agent: PathOfBuilding-Mac" })
 end
 
@@ -747,15 +799,17 @@ function PobToolsSetLocale(loc, inPlace)
         return prev
     end
     if hasLocaleData(loc) then
+        local tStart = os.clock()
         prefs.locale, prefs.last_active_locale = loc, loc; savePrefs()
-        local initMsg = string.format("Loading ^7%s (%s)^7...", getLocaleLabel(loc), loc)
+        local initMsg = "^7" .. string.format(uiStr(loc, "loading"), 0, 8) .. "^7"
         if inPlace then updateNoticePopupMsg(initMsg) else showNoticePopup("Switching Language", initMsg, true) end
         loadDictionariesAsync(
-            function(fn, idx, total) updateNoticePopupMsg(string.format("^7Loading %s (%d/%d)...^7", fn, idx, total)) end,
+            function(_, idx, total) updateNoticePopupMsg("^7" .. string.format(uiStr(loc, "loading"), idx, total) .. "^7") end,
             function()
                 if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
                 activeProgressPopup = nil
                 updateWindowBadge()
+                log(string.format("Switched to %s in %.1f ms", loc, (os.clock() - tStart) * 1000))
             end
         )
     else
@@ -772,11 +826,12 @@ local function openLocaleSelectorPopup()
         return
     end
     if type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
+    local curLoc = prefs.locale
     local controls = {
-        msg = new("LabelControl"):LabelControl(nil, { 0, 26, 0, 16 }, "^7Select Display Language (F2)"),
+        msg = new("LabelControl"):LabelControl(nil, { 0, 26, 0, 16 }, "^7" .. uiStr(curLoc, "select")),
     }
     for i, item in ipairs(LOCALES) do
-        local isCur = (item.id == prefs.locale)
+        local isCur = (item.id == curLoc)
         local btnLabel = isCur and ("^2✓ " .. item.name .. "^7") or item.name
         controls["lang_" .. i] = new("ButtonControl"):ButtonControl(nil, { 0, 24 + i * 32, 220, 24 }, btnLabel, function()
             if item.id == prefs.locale or item.id == "en" then
@@ -789,7 +844,7 @@ local function openLocaleSelectorPopup()
             PobToolsSetLocale(item.id, true)
         end)
     end
-    controls.cancel = new("ButtonControl"):ButtonControl(nil, { 0, 32 + (#LOCALES + 1) * 32, 100, 22 }, "Cancel", function()
+    controls.cancel = new("ButtonControl"):ButtonControl(nil, { 0, 32 + (#LOCALES + 1) * 32, 100, 22 }, uiStr(curLoc, "cancel"), function()
         activeProgressPopup = nil
         main:ClosePopup()
     end)
@@ -808,7 +863,6 @@ function PobToolsSetTranslate(enabled)
     return prev
 end
 
-PoeCharmTranslate, PoeCharmReverse, PoeCharmReverseText, PoeCharmSetTranslate = PobToolsTranslate, PobToolsReverse, PobToolsReverseText, PobToolsSetTranslate
 
 local pendingImeChars, imeHookInstalled, onCharHooked = {}, false, false
 
@@ -891,13 +945,21 @@ local function stepAsyncLoad()
 end
 
 do
-    if type(DrawString) == "function" then
-        local origDS = DrawString
-        DrawString = function(x, y, align, height, font, text, ...)
+    local function wrapDrawArg6(fn)
+        return type(fn) == "function" and function(a, b, c, d, e, text, ...)
             if isEnabled() and type(text) == "string" and #text > 0 and text:byte(1) < 128 then text = lookupDisplay(text) or text end
-            return origDS(x, y, align, height, font, text, ...)
-        end
+            return fn(a, b, c, d, e, text, ...)
+        end or fn
     end
+    local function wrapDrawArg3(fn)
+        return type(fn) == "function" and function(a, b, text, ...)
+            if isEnabled() and type(text) == "string" and #text > 0 and text:byte(1) < 128 then text = lookupDisplay(text) or text end
+            return fn(a, b, text, ...)
+        end or fn
+    end
+    DrawString = wrapDrawArg6(DrawString)
+    DrawStringWidth = wrapDrawArg3(DrawStringWidth)
+    DrawStringCursorIndex = wrapDrawArg3(DrawStringCursorIndex)
     if type(DrawStringWidth) == "function" then
         local origDSW = DrawStringWidth
         DrawStringWidth = function(height, font, text, ...)
@@ -982,6 +1044,7 @@ local function handleI18nHotkey(key)
     return false
 end
 
+log(string.format("Init | game=%s locale=%s data_num=%s dir=%s", GAME, prefs.locale, tostring(prefs.data_num), I18N_DIR))
 if isEnabled() then loadDictionaries() end
 
 local M = {}

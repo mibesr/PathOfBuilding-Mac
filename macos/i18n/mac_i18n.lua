@@ -1,4 +1,9 @@
--- mac_i18n.lua: Non-invasive multi-language bridge for Path of Building on macOS.
+-- mac_i18n.lua: Non-invasive multi-language localization bridge for Path of Building on macOS.
+-- Features:
+--   1. Compatible with PobTools-zh v2 dictionary contracts (meta.json, *_by_id.json, stats_by_id.json, ggpk_groups.json)
+--   2. Interactive language selector popup (F2 / Ctrl+L / Cmd+L), on-demand updater (F3), and live profiler (F4)
+--   3. Non-blocking background pack downloader, frame-sliced dictionary loader, and passive tree cache pre-warmer
+--   4. Objective-C FFI bridge on GLFWContentView for native & third-party CJK/Hangul IME UTF-8 input
 local dkjson = require("dkjson")
 local ok_utf8, lua_utf8 = pcall(require, "lua-utf8")
 if ok_utf8 and type(lua_utf8) == "table" and type(_G.utf8) ~= "table" then _G.utf8 = lua_utf8 end
@@ -59,6 +64,7 @@ local function uiStr(locId, key)
     return tbl[key] or UI_STRINGS["en"][key] or ""
 end
 
+-- Detect whether the running bundle targets PoE1 or PoE2 from env vars, user dir, or manifest.xml.
 local function detectGame()
     local env = os.getenv("POB_GAME")
     if env == "poe1" or env == "poe2" then return env end
@@ -153,6 +159,7 @@ end
 
 local function normSpace(str) return (str:match("^%s*(.-)%s*$") or str):gsub("%s+", " ") end
 
+-- Compile a numeric placeholder template ("{0}" or "#") into a Lua pattern with capture slot mapping.
 local function compileTemplate(enKey, trVal)
     if not (enKey:find("{%d+}") or enKey:find("#", 1, true)) then return nil end
     local slots = {}
@@ -228,11 +235,14 @@ local function resetAllTables()
     lookupCache, displayCache, missCache, missCount, dictLoadedCount = {}, {}, {}, 0, 0
 end
 
+-- Index an English->Localized pair along with trimmed, colon-stripped, color-stripped, and bullet-stripped variants.
 local function registerEntry(k, val, srcBucket)
     local function addOne(ek, ev)
         if not ek or ek == "" or not ev or ev == "" then return end
-        dictMerged[ek], dictMergedLower[ek:lower()], srcBucket.exact[ek] = ev, ev, ev
-        if not reverseMap[ev] then reverseMap[ev] = ek end
+        dictMerged[ek], srcBucket.exact[ek] = ev, ev
+        local low = ek:lower()
+        if low ~= ek then dictMergedLower[low] = ev end
+        if #ev <= 180 and not reverseMap[ev] then reverseMap[ev] = ek end
         local compiled = compileTemplate(ek, ev)
         if compiled then
             patternList[#patternList + 1] = compiled
@@ -269,8 +279,10 @@ local function ingestDictionaryFile(baseDir, fileName, blacklist)
             end
         end
     end
+    collectgarbage("step", 250)
 end
 
+-- Load ID-keyed dictionaries, stat-ID templates, multi-line GGPK groups, and supplementary source tables.
 local function loadAuxiliaryTables(baseDir, meta)
     local seen, candidates, inLoadOrder = {}, {}, {}
     for _, f in ipairs(meta.load_order or {}) do candidates[#candidates + 1] = f; inLoadOrder[f] = true end
@@ -344,6 +356,7 @@ local function loadAuxiliaryTables(baseDir, meta)
             end
         end
     end
+    collectgarbage("collect")
 end
 
 local asyncLoadTask = nil
@@ -385,6 +398,7 @@ local function tryInitTreeWarmup()
     end
 end
 
+-- Incrementally pre-warm passive tree node names and stat lines across frames to prevent search stalls.
 local function stepPassiveTreeWarmup()
     if not isEnabled() then treeWarmupTask = nil return end
     if not treeWarmupTask then tryInitTreeWarmup() end
@@ -442,6 +456,7 @@ end
 local PROTO, HOST, PACK_REPO, DEFAULT_DATA_NUM = "https", "github.com", "Hsiung-Shao/PobTools-zh", 28
 local isDownloadingPack = false
 
+-- Download and extract a language pack archive in a background worker subscript with live progress callbacks.
 local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage, onComplete)
     local script = [[
         local url, zipPath, destDir, proto, proxy, noSSL = ...
@@ -679,6 +694,7 @@ local function lookupDisplay(text)
     return res
 end
 
+-- Public PobTools-zh contract APIs consumed by poecharm_inject.lua
 function PobToolsTranslateId(source, id, en)
     if not isEnabled() then return nil end
     local idStr = id ~= nil and tostring(id) or nil
@@ -866,6 +882,7 @@ end
 
 local pendingImeChars, imeHookInstalled, onCharHooked = {}, false, false
 
+-- Hook GLFWContentView insertText:replacementRange: via Objective-C FFI so CJK/Hangul IME commits UTF-8 properly.
 local function installMacImeUtf8Bridge()
     if not onCharHooked and type(launch) == "table" and type(launch.OnChar) == "function" then
         local origOnChar = launch.OnChar
@@ -971,6 +988,7 @@ do
     end
 end
 
+-- Handle localization hotkeys: F2/Ctrl+L (selector), F3 (update check), F4 (CPU/memory/cache diagnostics).
 local function handleI18nHotkey(key)
     local mod = type(IsKeyDown) == "function" and (IsKeyDown("CTRL") or (pcall(IsKeyDown, "LMETA") and IsKeyDown("LMETA")) or (pcall(IsKeyDown, "RMETA") and IsKeyDown("RMETA")))
     if key == "F2" or ((key == "l" or key == "L") and mod) then PobToolsCycleLocale(); return true end
@@ -1031,6 +1049,8 @@ local function handleI18nHotkey(key)
     return false
 end
 
+collectgarbage("setpause", 125)
+collectgarbage("setstepmul", 300)
 log(string.format("Init | game=%s locale=%s data_num=%s dir=%s", GAME, prefs.locale, tostring(prefs.data_num), I18N_DIR))
 if isEnabled() then loadDictionaries() end
 

@@ -174,7 +174,7 @@ build_variant() {
     local resolved_ver
     resolved_ver=$(defaults read "${PWD}/${app_path}/Contents/Info.plist" CFBundleShortVersionString)
     [[ -n "${GITHUB_ENV:-}" ]] && echo "POB_VERSION=${resolved_ver}" >> "$GITHUB_ENV"
-    # Prune legacy TreeData versions (optional) and deduplicate identical assets via relative symlinks
+    # Optionally prune legacy TreeData directories and deduplicate identical assets via relative symlinks
     python3 -c '
 import hashlib, os, pathlib, re, shutil, sys
 
@@ -223,7 +223,7 @@ print(f"Deduplicated {count} files ({saved / 1048576:.1f} MB saved)")
     echo "Successfully packaged: ${dmg_path}"
 }
 
-# 备份 cacert.pem 避免重复网络下载
+# Cache cacert.pem across builds to avoid redundant network fetches
 mkdir -p /tmp/pob-cache
 EXISTING_CACERT=$(find build -name "cacert.pem" 2>/dev/null | head -n 1 || true)
 [[ -n "$EXISTING_CACERT" && -f "$EXISTING_CACERT" ]] && cp "$EXISTING_CACERT" /tmp/pob-cache/cacert.pem

@@ -37,6 +37,7 @@ Download, open the DMG, drag the app to your Applications folder, and launch it 
 
 * [PathOfBuildingCommunity](https://github.com/PathOfBuildingCommunity) for the outstanding work on the upstream project
 * [PR #98](https://github.com/PathOfBuildingCommunity/PathOfBuilding-SimpleGraphic/pull/98) by @velomeister for the Linux port that helped kickstart this project
+- [PobTools-zh](https://github.com/Hsiung-Shao/PobTools-zh) by [@Hsiung-Shao](https://github.com/Hsiung-Shao) — for the non-invasive Lua localization injection framework and multi-language dictionary datasets (MIT License).
 
 ## How to file issues
 

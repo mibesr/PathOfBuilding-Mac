@@ -607,8 +607,8 @@ end
 lookupRaw = function(english)
     if not isEnabled() or type(english) ~= "string" or english == "" or keepEnglishGlobal[english] or keepEnglishScope[english] then return nil end
     if drawOverrideMap[english] then return drawOverrideMap[english] end
-    local trimmed = english:match("^%s*(.-)%s*$") or english
-    if trimmed == "" then return nil end
+    local leadWs, trimmed = english:match("^(%s*)(.-)%s*$")
+    if not trimmed or trimmed == "" then return nil end
     if not activeSource and not asyncLoadTask then
         if lookupCache[trimmed] then return lookupCache[trimmed] end
         if missCache[trimmed] then return nil end
@@ -665,7 +665,7 @@ lookupRaw = function(english)
             missCount = missCount + 1
         end
     end
-    return hit
+    return (hit and leadWs ~= "") and (leadWs .. hit) or hit
 end
 
 local function lookupDisplay(text)

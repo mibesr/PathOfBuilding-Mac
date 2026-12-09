@@ -696,6 +696,15 @@ lookupRaw = function(english)
             if innerZh and innerZh ~= inner then hit = "[" .. innerZh .. "]" end
         end
     end
+    if not hit and english:find("\n", 1, true) then
+        local lines, any = {}, false
+        for ln in (english .. "\n"):gmatch("([^\n]*)\n") do
+            local z = (ln ~= "") and lookupRaw(ln) or nil
+            if z then any = true end
+            lines[#lines + 1] = z or ln
+        end
+        if any then hit = table.concat(lines, "\n") end
+    end
     if not hit and english:find(" / ", 1, true) then
         local parts, any = {}, false
         for seg in (english .. " / "):gmatch("(.-) / ") do

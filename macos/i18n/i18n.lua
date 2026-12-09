@@ -1,4 +1,4 @@
--- mac_i18n.lua: Non-invasive multi-language localization bridge for Path of Building on macOS.
+-- i18n.lua: Non-invasive multi-language localization bridge for Path of Building on macOS.
 --
 -- Architecture & Lifecycle:
 --   1. Loaded early by mac_entry.lua BEFORE Modules/Common.lua or Main.lua initialize.

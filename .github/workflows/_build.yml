@@ -1,4 +1,4 @@
-name: Reusable macOS Build
+name: Reusable Multi-Platform Build
 
 on:
   workflow_call:
@@ -20,7 +20,7 @@ on:
         required: false
 
 jobs:
-  build:
+  build-macos:
     name: ${{ matrix.app.name }} (${{ matrix.arch.name }})
     runs-on: ${{ matrix.arch.runs_on }}
     timeout-minutes: 90
@@ -119,4 +119,75 @@ jobs:
         with:
           prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-test') || contains(github.ref_name, '-beta') }}
           files: ${{ env.POB_DMG_PATH }}
+          fail_on_unmatched_files: true
+
+  build-windows:
+    name: ${{ matrix.app.name }} (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          - id: poe1
+            name: Path of Building
+            lua_tree: PathOfBuilding
+            zip_name: PathOfBuilding-Win-PoE1-x64
+          - id: poe2
+            name: Path of Building - PoE2
+            lua_tree: PathOfBuilding-PoE2
+            zip_name: PathOfBuilding-Win-PoE2-x64
+
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache vcpkg archives (Windows)
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-win-x64-${{ hashFiles('SimpleGraphic/vcpkg.json', 'SimpleGraphic/vcpkg-configuration.json') }}
+          restore-keys: vcpkg-win-x64-
+
+      - name: Configure & Build (CMake + MSVC)
+        shell: pwsh
+        run: |
+          cmake -B build-win -G "Visual Studio 17 2022" -A x64 `
+            -DPOB_LUA_TREE="${{ matrix.app.lua_tree }}" `
+            -DPOB_BUNDLE_NAME="${{ matrix.app.name }}"
+          cmake --build build-win --config Release --parallel
+          cmake --install build-win --config Release --prefix "stage-win/${{ matrix.app.zip_name }}"
+
+      - name: Prune legacy TreeData & package ZIP
+        shell: pwsh
+        run: |
+          $stageDir = "stage-win/${{ matrix.app.zip_name }}"
+          $treeDir = "$stageDir/src/TreeData"
+          if (Test-Path $treeDir) {
+            $vers = Get-ChildItem $treeDir -Directory | Where-Object { $_.Name -match '^\d+_\d+' } | Sort-Object Name
+            if ($vers.Count -gt 2) {
+              $vers | Select-Object -First ($vers.Count - 2) | Remove-Item -Recurse -Force
+            }
+          }
+          $zipPath = "stage-win/${{ matrix.app.zip_name }}.zip"
+          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath -Force
+          "POB_WIN_ZIP=$zipPath" >> $env:GITHUB_ENV
+
+      - name: Upload Windows ZIP artifact
+        if: "!inputs.is_release"
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app.zip_name }}
+          path: ${{ env.POB_WIN_ZIP }}
+          if-no-files-found: error
+
+      - name: Upload release Windows ZIP
+        if: inputs.is_release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-test') || contains(github.ref_name, '-beta') }}
+          files: ${{ env.POB_WIN_ZIP }}
           fail_on_unmatched_files: true

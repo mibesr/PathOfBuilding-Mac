@@ -317,9 +317,9 @@ xml.ParseXML = function(...) return filterPoBVersion(origParseXML(...)) end
 end
 
 -- Initialize non-invasive i18n multi-language bridge (zh-rCN / zh-rTW / ko-KR / en).
-local _i18n_ok, _i18n_bridge = pcall(dofile, "i18n/mac_i18n.lua")
+local _i18n_ok, _i18n_bridge = pcall(dofile, "i18n/i18n.lua")
 if not _i18n_ok and type(ConPrintf) == "function" then
-    ConPrintf("[PoB-i18n] FAILED to load i18n/mac_i18n.lua: %s", tostring(_i18n_bridge))
+    ConPrintf("[PoB-i18n] FAILED to load i18n/i18n.lua: %s", tostring(_i18n_bridge))
 end
 
 -- Hand off to upstream Launch.lua. cwd at this point is src/ (set by the

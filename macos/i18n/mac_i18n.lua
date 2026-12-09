@@ -19,10 +19,6 @@ local LOCALES = {
     { id = "ko-KR",  name = "한국어" },
 }
 
-local function getLocaleLabel(locId)
-    for _, item in ipairs(LOCALES) do if item.id == locId then return item.name end end
-    return tostring(locId)
-end
 
 local UI_STRINGS = {
     ["en"] = {
@@ -508,7 +504,7 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
         easy:close() f:close()
         if err then os.remove(zipPath) return false, err:msg()
         elseif code ~= 200 then os.remove(zipPath) return false, "HTTP " .. tostring(code) end
-        PobToolsDownloadStage("Extracting language pack...")
+        PobToolsDownloadStage()
         local okExec = os.execute(string.format('unzip -oq %q -d %q', zipPath, destDir))
         os.remove(zipPath)
         return (okExec == 0 or okExec == true), "Failed to extract zip"
@@ -520,7 +516,7 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
             onProgress(string.format("%d%% (%.1f / %.1f MB)", pct, now / 1048576, tot / 1048576), pct)
         else onProgress(string.format("%.1f MB", now / 1048576), nil) end
     end
-    _G.PobToolsDownloadStage = function(st) if onStage then onStage(st) end end
+    _G.PobToolsDownloadStage = function() if onStage then onStage() end end
     local id = LaunchSubScript(script, "", "ConPrintf,PobToolsDownloadProgress,PobToolsDownloadStage", url, zipPath, destDir, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false)
     if id and type(launch.RegisterSubScript) == "function" then
         launch:RegisterSubScript(id, function(ok, e) _G.PobToolsDownloadProgress, _G.PobToolsDownloadStage = nil, nil if onComplete then onComplete(ok, e) end end)
@@ -562,9 +558,7 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
 
     if not silentIfUpToDate then
         local dlMsg = "^7" .. string.format(uiStr(targetLocale, "dl"), tostring(n)) .. "^7"
-        if inPlace then
-            updateNoticePopupMsg(dlMsg)
-        elseif activeProgressPopup then
+        if inPlace or activeProgressPopup then
             updateNoticePopupMsg(dlMsg)
         else
             showNoticePopup(packTitle, dlMsg .. "\n\n^7" .. uiStr(targetLocale, "wait") .. "^7", true)
@@ -862,7 +856,7 @@ function PobToolsSetLocale(loc, inPlace)
         local tStart = os.clock()
         prefs.locale, prefs.last_active_locale = loc, loc; savePrefs()
         local initMsg = "^7" .. string.format(uiStr(loc, "loading"), 0, 8) .. "^7"
-        if inPlace then updateNoticePopupMsg(initMsg) else showNoticePopup("Switching Language", initMsg, true) end
+        if inPlace then updateNoticePopupMsg(initMsg) else showNoticePopup(uiStr(loc, "packTitle"), initMsg, true) end
         loadDictionariesAsync(
             function(_, idx, total) updateNoticePopupMsg("^7" .. string.format(uiStr(loc, "loading"), idx, total) .. "^7") end,
             function()
@@ -912,13 +906,17 @@ end
 
 function PobToolsCycleLocale()
     openLocaleSelectorPopup()
-    return prefs.locale, getLocaleLabel(prefs.locale)
+    return prefs.locale
 end
 
 function PobToolsSetTranslate(enabled)
     local prev = isEnabled()
-    if enabled then if not prev then PobToolsSetLocale(prefs.last_active_locale or "zh-rCN") end
-    else if prev then prefs.last_active_locale = prefs.locale end PobToolsSetLocale("en") end
+    if enabled and not prev then
+        PobToolsSetLocale(prefs.last_active_locale or "zh-rCN")
+    elseif not enabled and prev then
+        prefs.last_active_locale = prefs.locale
+        PobToolsSetLocale("en")
+    end
     return prev
 end
 

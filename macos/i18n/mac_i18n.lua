@@ -26,35 +26,63 @@ end
 
 local UI_STRINGS = {
     ["en"] = {
+        title    = "Language / 语言设置",
+        packTitle= "Language Pack",
         select   = "Select Display Language (F2)",
-        checking = "Checking update...",
+        checking = "Checking for updates...",
+        upToDate = "Already up to date (v%s).",
         dl       = "Downloading Language Pack (v%s)...",
+        wait     = "Please wait...",
         extract  = "Extracting language pack...",
         loading  = "Loading (%d/%d)...",
+        busy     = "A language pack task is already in progress.",
+        enMode   = "Currently in English mode. Press F2 to select a language.",
+        failed   = "Download failed: %s",
         cancel   = "Cancel",
     },
     ["zh-rCN"] = {
+        title    = "Language / 语言设置",
+        packTitle= "语言包更新",
         select   = "选择显示语言 (F2)",
         checking = "正在检查语言包更新...",
+        upToDate = "当前已是最新版本 (v%s)",
         dl       = "正在下载语言包 (v%s)...",
+        wait     = "请稍候...",
         extract  = "正在解压语言包...",
         loading  = "正在加载词典 (%d/%d)...",
+        busy     = "语言包正在下载或更新中，请稍候...",
+        enMode   = "当前为英文模式，请先按 F2 选择要切换的语言。",
+        failed   = "下载失败：%s",
         cancel   = "取消",
     },
     ["zh-rTW"] = {
+        title    = "Language / 语言设置",
+        packTitle= "語言包更新",
         select   = "選擇顯示語言 (F2)",
         checking = "正在檢查語言包更新...",
+        upToDate = "目前已是最新版本 (v%s)",
         dl       = "正在下載語言包 (v%s)...",
+        wait     = "請稍候...",
         extract  = "正在解壓語言包...",
         loading  = "正在載入詞典 (%d/%d)...",
+        busy     = "語言包正在下載或更新中，請稍候...",
+        enMode   = "目前為英文模式，請先按 F2 選擇要切換的語言。",
+        failed   = "下載失敗：%s",
         cancel   = "取消",
     },
     ["ko-KR"] = {
+        title    = "Language / 语言设置",
+        packTitle= "언어 팩 업데이트",
         select   = "표시 언어 선택 (F2)",
         checking = "언어 팩 업데이트 확인 중...",
+        upToDate = "이미 최신 버전입니다 (v%s).",
         dl       = "언어 팩 다운로드 중 (v%s)...",
+        wait     = "잠시만 기다려 주세요...",
         extract  = "언어 팩 압축 해제 중...",
         loading  = "사전 불러오는 중 (%d/%d)...",
+        busy     = "언어 팩 다운로드가 이미 진행 중입니다.",
+        enMode   = "현재 영어 모드입니다. F2를 눌러 언어를 선택하세요.",
+        failed   = "다운로드 실패: %s",
         cancel   = "취소",
     },
 }
@@ -132,9 +160,12 @@ local activeProgressPopup = nil
 local function updateNoticePopupMsg(msg)
     if activeProgressPopup and type(main) == "table" and type(main.popups) == "table" and main.popups[1] == activeProgressPopup then
         local ctrls = activeProgressPopup.controls
-        if type(ctrls) == "table" and ctrls.msg then
-            ctrls.msg.label = msg
-            return
+        if type(ctrls) == "table" then
+            local targetCtrl = ctrls.msg or ctrls[1]
+            if type(targetCtrl) == "table" and type(targetCtrl.label) == "string" then
+                targetCtrl.label = msg
+                return
+            end
         end
     end
     activeProgressPopup = nil
@@ -515,6 +546,7 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
         and resolvedZipUrl
         or (PROTO .. "://" .. HOST .. "/" .. PACK_REPO .. "/releases/download/" .. tag .. "/" .. zipName)
     local localNum = tonumber(prefs.data_num) or 0
+    local packTitle = uiStr(targetLocale, "packTitle")
 
     log(string.format("Resolved pack: tag=%s | local=data-%d | url=%s", tag, localNum, zipUrl))
 
@@ -525,15 +557,26 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
             prefs.locale, prefs.last_active_locale = targetLocale, targetLocale
             savePrefs()
             loadDictionaries()
-            if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
-            activeProgressPopup = nil
+            local okMsg = "^7" .. string.format(uiStr(targetLocale, "upToDate"), tostring(n)) .. "^7"
+            if activeProgressPopup then
+                updateNoticePopupMsg(okMsg)
+                activeProgressPopup = nil
+            else
+                showNoticePopup(packTitle, okMsg)
+            end
         end
         return
     end
 
     if not silentIfUpToDate then
         local dlMsg = "^7" .. string.format(uiStr(targetLocale, "dl"), tostring(n)) .. "^7"
-        if inPlace then updateNoticePopupMsg(dlMsg) else showNoticePopup("Downloading Language Pack", dlMsg .. "\n\nPlease wait a few seconds.", true) end
+        if inPlace then
+            updateNoticePopupMsg(dlMsg)
+        elseif activeProgressPopup then
+            updateNoticePopupMsg(dlMsg)
+        else
+            showNoticePopup(packTitle, dlMsg .. "\n\n^7" .. uiStr(targetLocale, "wait") .. "^7", true)
+        end
     end
     local tmpZip = I18N_DIR .. "/" .. zipName
     downloadAndExtractInBg(zipUrl, tmpZip, I18N_DIR, function(txt, pct)
@@ -546,7 +589,15 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
         isDownloadingPack = false
         if not ok then
             updateWindowBadge()
-            if not silentIfUpToDate then showNoticePopup("Download Failed", "Failed to download " .. zipName .. ":\n" .. tostring(dlErr or "Unknown error")) end
+            if not silentIfUpToDate then
+                local errText = "^7" .. string.format(uiStr(targetLocale, "failed"), tostring(dlErr or "Unknown error")) .. "^7"
+                if activeProgressPopup then
+                    updateNoticePopupMsg(errText)
+                    activeProgressPopup = nil
+                else
+                    showNoticePopup(packTitle, errText)
+                end
+            end
             return
         end
         prefs.data_num, prefs.locale, prefs.last_active_locale = n, targetLocale, targetLocale
@@ -562,14 +613,18 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
 end
 
 local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate, inPlace)
-    if isDownloadingPack then showNoticePopup("Language Pack", "Language pack download is already in progress, please wait..."); return end
+    local packTitle = uiStr(targetLocale, "packTitle")
+    if isDownloadingPack then
+        if not silentIfUpToDate then showNoticePopup(packTitle, "^7" .. uiStr(targetLocale, "busy") .. "^7") end
+        return
+    end
     if type(launch) ~= "table" or type(launch.DownloadPage) ~= "function" then return end
     isDownloadingPack = true
     local apiUrl = PROTO .. "://api." .. HOST .. "/repos/" .. PACK_REPO .. "/releases"
     log("Checking language pack releases API: " .. apiUrl)
     if not silentIfUpToDate then
         local chkMsg = "^7" .. uiStr(targetLocale, "checking") .. "^7"
-        if inPlace then updateNoticePopupMsg(chkMsg) else showNoticePopup("Checking Language Pack", chkMsg) end
+        if inPlace then updateNoticePopupMsg(chkMsg) else showNoticePopup(packTitle, chkMsg, true) end
     end
     launch:DownloadPage(apiUrl, function(response, errMsg)
         local latestNum, latestUrl = DEFAULT_DATA_NUM, nil
@@ -864,7 +919,7 @@ local function openLocaleSelectorPopup()
         activeProgressPopup = nil
         main:ClosePopup()
     end)
-    main:OpenPopup(280, 72 + (#LOCALES + 1) * 32, "Language / 语言设置", controls, "cancel")
+    main:OpenPopup(280, 72 + (#LOCALES + 1) * 32, uiStr(curLoc, "title"), controls, "cancel")
 end
 
 function PobToolsCycleLocale()
@@ -1043,7 +1098,7 @@ local function handleI18nHotkey(key)
     end
     if key == "F3" then
         if isEnabled() then downloadAndSwitchLocale(prefs.locale, false)
-        else showNoticePopup("Language Pack", "Currently in English mode. Press F2 to switch and download a language pack.") end
+        else showNoticePopup(uiStr("en", "packTitle"), "^7" .. uiStr("en", "enMode") .. "^7") end
         return true
     end
     return false

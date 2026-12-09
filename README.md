@@ -48,3 +48,16 @@ Please include what PathOfBuilding-Mac version you are using, plus your macOS ve
 [MIT](https://github.com/stevschmid/PathOfBuilding-Mac/blob/master/LICENSE)
 
 For 3rd-party licenses of Path of Building, see [License.md](https://github.com/PathOfBuildingCommunity/PathOfBuilding/blob/dev/LICENSE.md).
+
+## Localization & Hotkeys (macOS i18n)
+
+Supports real-time hot-switching across **English**, **Simplified Chinese (`zh-rCN`)**, **Traditional Chinese (`zh-rTW`)**, and **Korean (`ko-KR`)**:
+
+| Hotkey | Action |
+| :--- | :--- |
+| `F2` / `Cmd+L` / `Ctrl+L` | Open the language selector popup; selecting a non-English locale automatically downloads and loads the latest language pack in the background |
+| `F3` | Manually check for and download dictionary updates for the active locale (displays the current pack version if already up to date) |
+| `F4` | Print localization performance and memory diagnostics (CPU usage, Lua memory, and cache hit counts) to the developer console |
+
+* **Native IME Support**: Includes an Objective-C FFI bridge on `GLFWContentView` for native and third-party CJK/Hangul IME UTF-8 text input, plus automatic reverse translation when pasting localized affixes.
+* **Environment Overrides**: Supports `POB_LOCALE` (`en`, `zh-rCN`, `zh-rTW`, `ko-KR`) and `POB_GAME` (`poe1`, `poe2`) to override the default startup locale and game target.

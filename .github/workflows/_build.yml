@@ -55,11 +55,12 @@ jobs:
           restore-keys: vcpkg-${{ matrix.arch.name }}-
 
       - name: Import signing certificate
-        if: ${{ inputs.is_release && secrets.MACOS_CERT_P12_BASE64 != '' }}
+        if: ${{ inputs.is_release }}
         env:
           CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           CERT_P12_PASSWORD: ${{ secrets.MACOS_CERT_P12_PASSWORD }}
         run: |
+          if [[ -z "${CERT_P12_BASE64:-}" ]]; then echo "No signing certificate configured; skipping import."; exit 0; fi
           CERT_FILE=$(mktemp)
           KEYCHAIN=$(mktemp -u).keychain-db
           echo "$CERT_P12_BASE64" | base64 --decode > "$CERT_FILE"

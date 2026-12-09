@@ -1,9 +1,14 @@
 -- mac_i18n.lua: Non-invasive multi-language localization bridge for Path of Building on macOS.
--- Features:
---   1. Compatible with PobTools-zh v2 dictionary contracts (meta.json, *_by_id.json, stats_by_id.json, ggpk_groups.json)
---   2. Interactive language selector popup (F2 / Ctrl+L / Cmd+L), on-demand updater (F3), and live profiler (F4)
---   3. Non-blocking background pack downloader, frame-sliced dictionary loader, and passive tree cache pre-warmer
---   4. Objective-C FFI bridge on GLFWContentView for native & third-party CJK/Hangul IME UTF-8 input
+--
+-- Architecture & Lifecycle:
+--   1. Loaded early by mac_entry.lua BEFORE Modules/Common.lua or Main.lua initialize.
+--      Do NOT assume PoB globals (StripEscapes, MakeDir, main, new) exist at top-level load time.
+--   2. Implements PobTools-zh v2 dictionary contracts (meta.json, *_by_id.json, stats_by_id.json, ggpk_groups.json).
+--   3. Provides interactive language selector popup (F2 / Ctrl+L / Cmd+L) + bottom-left status button,
+--      on-demand pack updater (F3), and live CPU/memory/cache profiler (F4).
+--   4. Runs pack downloads in a background LaunchSubScript worker, slices dictionary parsing across frames,
+--      and incrementally pre-warms passive tree translations to prevent search stalls.
+--   5. Bridges Cocoa GLFWContentView insertText:replacementRange: via LuaJIT FFI for CJK/Hangul IME input.
 local dkjson = require("dkjson")
 local ok_utf8, lua_utf8 = pcall(require, "lua-utf8")
 if ok_utf8 and type(lua_utf8) == "table" and type(_G.utf8) ~= "table" then _G.utf8 = lua_utf8 end
@@ -108,6 +113,7 @@ local I18N_DIR = USER_DIR .. "/pob-i18n"
 local DATA_DIR = I18N_DIR .. "/Data"
 local PREFS_FILE = I18N_DIR .. "/prefs.json"
 
+-- Note: Called before Modules/Common.lua loads, so we recursively build parent segments via raw MakeDir.
 local function ensureDir(path)
     if type(MakeDir) ~= "function" then return end
     local acc = path:sub(1, 1) == "/" and "/" or ""
@@ -145,6 +151,8 @@ local function hasLocaleData(locId)
     return false
 end
 
+-- Tracks the topmost modal popup when displaying live download/loading progress so we can
+-- mutate its label in-place without closing and recreating the dialog every frame.
 local activeProgressPopup = nil
 
 local function updateNoticePopupMsg(msg)
@@ -194,6 +202,8 @@ local function compileTemplate(enKey, trVal)
     return { pat = "^" .. pat .. "$", lowerPat = "^" .. pat:lower() .. "$", tmpl = trVal, slots = slots }
 end
 
+-- Partition regex templates by uppercase first ASCII character ('A'-'Z', or '#' for digits/symbols)
+-- to avoid scanning thousands of patterns sequentially on every uncached string lookup.
 local function getBucketKey(str)
     local b = (str:match("^%s*(.-)%s*$") or str):byte(1)
     if not b then return "#" end
@@ -236,6 +246,12 @@ local function readJsonFile(path)
     return ok and type(data) == "table" and data or nil
 end
 
+-- Core translation tables & multi-tier lookup caches (cleared atomically in resetAllTables):
+--   dictMerged / dictMergedLower : exact and case-insensitive English -> Localized lookup
+--   patternBuckets               : first-character indexed regex templates for numeric stats
+--   reverseMap                   : Localized -> English reverse lookup (used on clipboard Paste)
+--   lookupCache / displayCache   : hot-path memoization for stripped vs. color-prefixed strings
+--   missCache                    : negative cache (capped at 20,000 entries) to skip repeated misses
 local dictMerged, dictMergedLower, dictBySource, patternList, patternBuckets, reverseMap = {}, {}, {}, {}, {}, {}
 local idDicts, idTemplates, statByIdMap, ggpkGroups, idLookupCache = {}, {}, {}, {}, {}
 local lookupCache, displayCache, missCache, missCount, dictLoadedCount = {}, {}, {}, 0, 0
@@ -528,6 +544,8 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
     end
 end
 
+-- Resolve release zip URL, skip download if local prefs.data_num >= remote tag,
+-- or stream download + extract in a worker subscript followed by frame-sliced dictionary loading.
 local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, resolvedZipUrl)
     local n = tonumber(num) or DEFAULT_DATA_NUM
     local tag = "data-" .. tostring(n)
@@ -672,6 +690,11 @@ local function translateCompositeStatLine(english)
     return nil
 end
 
+-- Core English -> Localized translation pipeline (returns nil when untranslated):
+--   1. Honor keepEnglishGlobal / keepEnglishScope / drawOverrideMap exclusions
+--   2. Check hot lookupCache & negative missCache (bypassed while asyncLoadTask is mid-load)
+--   3. Query source-scoped bucket (if PobToolsSetSource is active), then global exact/lowercase/regex/composite
+--   4. Fallback: bracketed "[...]" inner text, multiline "\n" segments, and " / " compound rows
 lookupRaw = function(english)
     if not isEnabled() or type(english) ~= "string" or english == "" or keepEnglishGlobal[english] or keepEnglishScope[english] then return nil end
     if drawOverrideMap[english] then return drawOverrideMap[english] end
@@ -854,6 +877,7 @@ function PobToolsReverseText(text)
     return changed and table.concat(out, "\n") or text
 end
 
+-- Switch active display locale. When `inPlace` is true, progress updates reuse the open selector popup.
 function PobToolsSetLocale(loc, inPlace)
     local prev = prefs.locale
     if loc == "en" or loc == "off" then
@@ -933,7 +957,10 @@ end
 
 local pendingImeChars, imeHookInstalled, onCharHooked = {}, false, false
 
--- Hook GLFWContentView insertText:replacementRange: via Objective-C FFI so CJK/Hangul IME commits UTF-8 properly.
+-- Swizzle GLFWContentView's Objective-C method `insertText:replacementRange:` via LuaJIT FFI:
+-- GLFW drops non-ASCII characters committed by macOS CJK/Hangul IMEs and passes '?' to OnChar.
+-- We intercept the NSString/NSAttributedString UTF-8 bytes here, queue multibyte characters into
+-- `pendingImeChars`, and substitute them back inside `launch.OnChar` whenever key == '?'.
 local function installMacImeUtf8Bridge()
     if not onCharHooked and type(launch) == "table" and type(launch.OnChar) == "function" then
         local origOnChar = launch.OnChar
@@ -1011,6 +1038,9 @@ local function stepAsyncLoad()
     t.idx = t.idx + 1
 end
 
+-- Intercept SimpleGraphic text measurement and rendering primitives.
+-- Fast-path check `text:byte(1) < 128` skips already-localized UTF-8 strings (whose leading byte >= 0x80)
+-- with zero table allocations per call, preserving high frame rates in dense passive tree / item views.
 do
     local function wrapDrawArg6(fn)
         return type(fn) == "function" and function(a, b, c, d, e, text, ...)
@@ -1045,6 +1075,8 @@ local LOCALE_SHORT = {
     ["ko-KR"]  = "⊕ 한",
 }
 
+-- Lazily attach a native PoB ButtonControl into main.controls once Main.lua initializes,
+-- anchored 116px to the right of the bottom-left `about` button (clear of the version label).
 local function ensureNativeLangButton()
     if type(main) ~= "table" or type(main.controls) ~= "table" or type(new) ~= "function" then return end
     if main.controls.i18nLangBtn then return end

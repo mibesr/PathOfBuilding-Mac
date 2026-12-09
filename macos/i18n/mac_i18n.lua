@@ -199,8 +199,8 @@ local function registerEntry(k, val, srcBucket)
     end
     addOne(k, val)
     local tk = k:match("^%s*(.-)%s*$")
-    if tk and tk ~= k then addOne(tk, val) end
-    local nc = tk and tk:match("^(.+):$")
+    if tk ~= k then addOne(tk, val) end
+    local nc = tk:match("^(.+):$")
     if nc then addOne(nc, (val:gsub("[:：]$", ""))) end
     local sc = k:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", "")
     if sc ~= k then addOne(sc, (val:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""))) end
@@ -608,7 +608,7 @@ lookupRaw = function(english)
     if not isEnabled() or type(english) ~= "string" or english == "" or keepEnglishGlobal[english] or keepEnglishScope[english] then return nil end
     if drawOverrideMap[english] then return drawOverrideMap[english] end
     local leadWs, trimmed = english:match("^(%s*)(.-)%s*$")
-    if not trimmed or trimmed == "" then return nil end
+    if trimmed == "" then return nil end
     if not activeSource and not asyncLoadTask then
         if lookupCache[trimmed] then return lookupCache[trimmed] end
         if missCache[trimmed] then return nil end
@@ -639,7 +639,7 @@ lookupRaw = function(english)
     end
     if not hit then
         local kPart, vPart = english:match("^([^:%c]+):%s+(.+)$")
-        if kPart and vPart and #kPart <= 40 then
+        if kPart and #kPart <= 40 then
             local trK = lookupRaw(kPart)
             local trV = lookupRaw(vPart)
             if trK or trV then

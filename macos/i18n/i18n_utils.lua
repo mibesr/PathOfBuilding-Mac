@@ -108,12 +108,12 @@ function M.stripColors(text)
 end
 
 function M.normSpace(str)
-    return (str:match("^%s*(.-)%s*$") or str):gsub("%s+", " ")
+    return str:match("^%s*(.-)%s*$"):gsub("%s+", " ")
 end
 
 -- Partition regex templates by uppercase first ASCII character ('A'-'Z', or '#' for digits/symbols).
 function M.getBucketKey(str)
-    local b = (str:match("^%s*(.-)%s*$") or str):byte(1)
+    local b = str:match("^%s*(.-)%s*$"):byte(1)
     if not b then return "#" end
     if b >= 65 and b <= 90 then return string.char(b) end
     if b >= 97 and b <= 122 then return string.char(b - 32) end
@@ -140,8 +140,8 @@ function M.tryMatchList(text, lowerText, list)
     for i = 1, #list do
         local item = list[i]
         local caps = { text:match(item.pat) }
-        if (#caps == 0 or caps[1] == nil) and item.lowerPat then caps = { lowerText:match(item.lowerPat) } end
-        if #caps > 0 and caps[1] ~= nil then
+        if caps[1] == nil and item.lowerPat then caps = { lowerText:match(item.lowerPat) } end
+        if caps[1] ~= nil then
             local byIdx = {}
             for s = 1, #item.slots do byIdx[item.slots[s]] = caps[s] or "" end
             local res = item.tmpl:gsub("{(%d+)}", function(idx) return byIdx[tonumber(idx)] or "" end)

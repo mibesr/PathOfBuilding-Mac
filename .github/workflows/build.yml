@@ -161,7 +161,7 @@ jobs:
       - name: Configure & Build (CMake + MSVC)
         shell: pwsh
         run: |
-          cmake -B build-win -G "Visual Studio 17 2022" -A x64 `
+          cmake -B build-win `
             -DPOB_LUA_TREE="${{ matrix.app.lua_tree }}" `
             -DPOB_BUNDLE_NAME="${{ matrix.app.name }}"
           cmake --build build-win --config Release --parallel

@@ -135,6 +135,14 @@ upgrade_submodule() {
     echo ">>> ${sub_dir} is now at $(read_manifest_ver "$sub_dir") ($(git -C "$sub_dir" rev-parse --short HEAD))"
 }
 
+ensure_vcpkg() {
+    local vcpkg_dir="SimpleGraphic/vcpkg"
+    if [[ ! -x "${vcpkg_dir}/vcpkg" ]] || ! "${vcpkg_dir}/vcpkg" version >/dev/null 2>&1; then
+        echo ">>> Bootstrapping vcpkg executable to match current submodule scripts..."
+        "${vcpkg_dir}/bootstrap-vcpkg.sh" -disableMetrics
+    fi
+}
+
 build_variant() {
     local id="$1" sub_dir="$2" repo="$3" bundle_name="$4" bundle_id="$5" app_support_dir="$6" dmg_prefix="$7"
     if (( DO_LIST )); then
@@ -156,6 +164,7 @@ build_variant() {
         rm -rf "$build_dir" "$stage_dir" "$HOME/Library/Application Support/${app_support_dir}/pob-i18n"
     fi
 
+    ensure_vcpkg
     mkdir -p "$build_dir"
     [[ -f "/tmp/pob-cache/cacert.pem" && ! -f "${build_dir}/cacert.pem" ]] && cp "/tmp/pob-cache/cacert.pem" "${build_dir}/cacert.pem"
 

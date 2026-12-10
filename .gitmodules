@@ -1,8 +1,7 @@
 [submodule "SimpleGraphic"]
 	path = SimpleGraphic
-	url = git@github.com:stevschmid/PathOfBuilding-SimpleGraphic.git
-	branch = macos-port
-	ignore = dirty
+	url = https://github.com/mibesr/PathOfBuilding-SimpleGraphic.git
+	branch = cross-platform
 [submodule "PathOfBuilding"]
 	path = PathOfBuilding
 	url = https://github.com/PathOfBuildingCommunity/PathOfBuilding.git

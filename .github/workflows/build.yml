@@ -169,8 +169,10 @@ jobs:
           cmake --build build-win --config Release --parallel
           cmake --install build-win --config Release --prefix "stage-win/${{ matrix.app.zip_name }}"
 
-      - name: Prune legacy TreeData & package ZIP
+      - name: Prune TreeData & prepare release ZIP
         shell: pwsh
+        env:
+          IS_RELEASE: ${{ inputs.is_release }}
         run: |
           $stageDir = "stage-win/${{ matrix.app.zip_name }}"
           $treeDir = "$stageDir/src/TreeData"
@@ -180,16 +182,27 @@ jobs:
               $vers | Select-Object -First ($vers.Count - 2) | Remove-Item -Recurse -Force
             }
           }
-          $zipPath = "stage-win/${{ matrix.app.zip_name }}.zip"
-          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath -Force
-          "POB_WIN_ZIP=$zipPath" >> $env:GITHUB_ENV
+          $ver = "0.0.0"
+          $manifest = "$stageDir/src/manifest.xml"
+          if ((Test-Path $manifest) -and ((Get-Content $manifest -Raw) -match 'number="([^"]+)"')) {
+            $ver = $Matches[1]
+          }
+          $artifactName = "${{ matrix.app.zip_name }}-$ver"
+          "POB_WIN_STAGE=$stageDir" >> $env:GITHUB_ENV
+          "POB_WIN_NAME=$artifactName" >> $env:GITHUB_ENV
 
-      - name: Upload Windows ZIP artifact
+          if ($env:IS_RELEASE -eq "true") {
+            $zipPath = "stage-win/$artifactName.zip"
+            Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath -Force
+            "POB_WIN_ZIP=$zipPath" >> $env:GITHUB_ENV
+          }
+
+      - name: Upload Windows artifact
         if: "!inputs.is_release"
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.app.zip_name }}
-          path: ${{ env.POB_WIN_ZIP }}
+          name: ${{ env.POB_WIN_NAME }}
+          path: ${{ env.POB_WIN_STAGE }}
           if-no-files-found: error
 
       - name: Upload release Windows ZIP

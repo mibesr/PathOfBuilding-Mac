@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   build-macos:
-    if: false
+    # if: false
     name: ${{ matrix.app.name }} (macOS ${{ matrix.arch.name }})
     runs-on: ${{ matrix.arch.runs_on }}
     timeout-minutes: 90
@@ -41,9 +41,9 @@ jobs:
           - name: x86_64
             runs_on: macos-15-intel
         app:
-          - id: poe1
-            name: Path of Building
-            dmg_name: PathOfBuilding-Mac-PoE1
+          # - id: poe1
+          #   name: Path of Building
+          #   dmg_name: PathOfBuilding-Mac-PoE1
           - id: poe2
             name: Path of Building - PoE2
             dmg_name: PathOfBuilding-Mac-PoE2
@@ -129,7 +129,6 @@ jobs:
           fail_on_unmatched_files: true
 
   build-windows:
-    if: matrix.app.id == 'poe2'
     name: ${{ matrix.app.name }} (Windows x64)
     runs-on: windows-latest
     timeout-minutes: 90
@@ -138,10 +137,10 @@ jobs:
       fail-fast: false
       matrix:
         app:
-          - id: poe1
-            name: Path of Building
-            lua_tree: PathOfBuilding
-            zip_name: PathOfBuilding-Win-PoE1-x64
+          # - id: poe1
+          #   name: Path of Building
+          #   lua_tree: PathOfBuilding
+          #   zip_name: PathOfBuilding-Win-PoE1-x64
           - id: poe2
             name: Path of Building - PoE2
             lua_tree: PathOfBuilding-PoE2

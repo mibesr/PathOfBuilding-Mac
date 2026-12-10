@@ -27,6 +27,7 @@ permissions:
 
 jobs:
   build-macos:
+    if: false
     name: ${{ matrix.app.name }} (macOS ${{ matrix.arch.name }})
     runs-on: ${{ matrix.arch.runs_on }}
     timeout-minutes: 90
@@ -136,10 +137,10 @@ jobs:
       fail-fast: false
       matrix:
         app:
-          - id: poe1
-            name: Path of Building
-            lua_tree: PathOfBuilding
-            zip_name: PathOfBuilding-Win-PoE1-x64
+          # - id: poe1
+          #   name: Path of Building
+          #   lua_tree: PathOfBuilding
+          #   zip_name: PathOfBuilding-Win-PoE1-x64
           - id: poe2
             name: Path of Building - PoE2
             lua_tree: PathOfBuilding-PoE2

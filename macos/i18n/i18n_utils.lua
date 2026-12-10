@@ -60,8 +60,12 @@ function M.resolveUserDir(game)
             return appData:gsub("\\", "/") .. "/" .. appDir
         end
     elseif M.IS_LINUX then
-        local xdg = os.getenv("XDG_DATA_HOME") or ((os.getenv("HOME") or "") .. "/.local/share")
-        if xdg ~= "/.local/share" then
+        local xdg = os.getenv("XDG_DATA_HOME")
+        if not xdg or xdg == "" then
+            local home = os.getenv("HOME")
+            xdg = (home and home ~= "") and (home .. "/.local/share") or nil
+        end
+        if xdg then
             local appDir = (game == "poe2") and "Path of Building - PoE2" or "Path of Building"
             return xdg .. "/" .. appDir
         end
@@ -176,8 +180,9 @@ function M.samplePosixProcessStats()
     if not okFfi or not ffi then return "N/A" end
     if not _G._pobRusageCdef then
         _G._pobRusageCdef = true
-        pcall(ffi.cdef, [[
-            typedef struct { long tv_sec; int tv_usec; } pob_timeval;
+        local usecType = M.IS_LINUX and "long" or "int"
+        pcall(ffi.cdef, string.format([[
+            typedef struct { long tv_sec; %s tv_usec; } pob_timeval;
             typedef struct {
                 pob_timeval ru_utime; pob_timeval ru_stime;
                 long ru_maxrss; long ru_ixrss; long ru_idrss; long ru_isrss;
@@ -187,7 +192,7 @@ function M.samplePosixProcessStats()
             } pob_rusage;
             int getrusage(int who, pob_rusage *usage);
             int gettimeofday(pob_timeval *tv, void *tz);
-        ]])
+        ]], usecType))
     end
     local ru, tv = ffi.new("pob_rusage"), ffi.new("pob_timeval")
     if ffi.C.getrusage(0, ru) ~= 0 or ffi.C.gettimeofday(tv, nil) ~= 0 then return "N/A" end

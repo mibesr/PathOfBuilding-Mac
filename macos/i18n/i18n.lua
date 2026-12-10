@@ -163,7 +163,7 @@ local extractJsonVal, readJsonFile = utils.extractJsonVal, utils.readJsonFile
 --   missCache                    : negative cache (capped at 20,000 entries) to skip repeated misses
 local dictMerged, dictMergedLower, dictBySource, patternList, patternBuckets, reverseMap = {}, {}, {}, {}, {}, {}
 local idDicts, idTemplates, statByIdMap, ggpkGroups, idLookupCache = {}, {}, {}, {}, {}
-local lookupCache, displayCache, missCache, missCount, dictLoadedCount = {}, {}, {}, 0, 0
+local lookupCache, displayCache, missCache, lookupCount, displayCount, missCount, dictLoadedCount = {}, {}, {}, 0, 0, 0, 0
 local activeSource, slashContext = nil, "item"
 local keepEnglishGlobal, keepEnglishScope, drawOverrideMap = {}, {}, {}
 
@@ -177,7 +177,7 @@ local ID_FILE_MAP = {
 local function resetAllTables()
     dictMerged, dictMergedLower, dictBySource, patternList, patternBuckets, reverseMap = {}, {}, {}, {}, {}, {}
     idDicts, idTemplates, statByIdMap, ggpkGroups, idLookupCache = {}, {}, {}, {}, {}
-    lookupCache, displayCache, missCache, missCount, dictLoadedCount = {}, {}, {}, 0, 0
+    lookupCache, displayCache, missCache, lookupCount, displayCount, missCount, dictLoadedCount = {}, {}, {}, 0, 0, 0, 0
 end
 
 -- Index an English->Localized pair along with trimmed, colon-stripped, color-stripped, and bullet-stripped variants.
@@ -302,6 +302,7 @@ local function loadAuxiliaryTables(baseDir, meta)
                 end
             end
         end
+        collectgarbage("step", 400)
     end
     collectgarbage("collect")
 end
@@ -404,13 +405,15 @@ local isDownloadingPack = false
 
 -- Download and extract a language pack archive in a background worker subscript with live progress callbacks.
 local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage, onComplete)
+    local userAgent = "PathOfBuilding-" .. tostring(utils.OS_NAME)
+    local utilsModPath = package.searchpath and package.searchpath("i18n/i18n_utils", package.path) or nil
     local script = [[
-        local url, zipPath, destDir, proto, proxy, noSSL = ...
+        local url, zipPath, destDir, proto, proxy, noSSL, userAgent, utilsModPath = ...
         local curl = require("lcurl.safe")
         local easy, f = curl.easy(), io.open(zipPath, "wb")
         if not f then return false, "Open failed" end
         easy:setopt_url(url)
-        easy:setopt(curl.OPT_USERAGENT, "PathOfBuilding-Mac")
+        easy:setopt(curl.OPT_USERAGENT, userAgent)
         easy:setopt(curl.OPT_FOLLOWLOCATION, 1)
         easy:setopt(curl.OPT_NOPROGRESS, 0)
         if proto then easy:setopt(curl.OPT_IPRESOLVE, proto) end
@@ -432,7 +435,9 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
         if err then os.remove(zipPath) return false, err:msg()
         elseif code ~= 200 then os.remove(zipPath) return false, "HTTP " .. tostring(code) end
         PobToolsDownloadStage()
-        local okExtract, extractErr = require("i18n/i18n_utils").extractZip(zipPath, destDir)
+        local chunk = utilsModPath and loadfile(utilsModPath)
+        local utilsMod = chunk and chunk() or require("i18n/i18n_utils")
+        local okExtract, extractErr = utilsMod.extractZip(zipPath, destDir)
         os.remove(zipPath)
         return okExtract, extractErr or "Failed to extract zip"
     ]]
@@ -444,7 +449,7 @@ local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage
         else onProgress(string.format("%.1f MB", now / 1048576), nil) end
     end
     _G.PobToolsDownloadStage = function() if onStage then onStage() end end
-    local id = LaunchSubScript(script, "", "ConPrintf,MakeDir,PobToolsDownloadProgress,PobToolsDownloadStage", url, zipPath, destDir, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false)
+    local id = LaunchSubScript(script, "", "ConPrintf,MakeDir,PobToolsDownloadProgress,PobToolsDownloadStage", url, zipPath, destDir, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false, userAgent, utilsModPath)
     if id and type(launch.RegisterSubScript) == "function" then
         launch:RegisterSubScript(id, function(ok, e) _G.PobToolsDownloadProgress, _G.PobToolsDownloadStage = nil, nil if onComplete then onComplete(ok, e) end end)
     elseif onComplete then
@@ -563,7 +568,7 @@ local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate, inPlace)
             log("Releases API warning (falling back to default tag): " .. tostring(errMsg))
         end
         installZipFromUrl(latestNum, targetLocale, silentIfUpToDate, inPlace, latestUrl)
-    end, { header = "User-Agent: PathOfBuilding-Mac" })
+    end, { header = "User-Agent: PathOfBuilding-" .. tostring(utils.OS_NAME) })
 end
 
 local function matchPattern(text, list, useBuckets)
@@ -658,7 +663,8 @@ lookupRaw = function(english)
     end
     if not activeSource and not asyncLoadTask then
         if hit then
-            lookupCache[english] = hit
+            if lookupCount > 15000 then lookupCache, lookupCount = {}, 0 end
+            lookupCache[english] = hit; lookupCount = lookupCount + 1
         elseif english:find("[A-Za-z]") then
             if missCount > 20000 then missCache, missCount = {}, 0 end
             missCache[english] = true
@@ -680,7 +686,10 @@ local function lookupDisplay(text)
     if stripped == "" then return nil end
     local hit = lookupRaw(stripped)
     local res = (hit and hit ~= stripped) and ((leading ~= "" and not hit:find("^", 1, true)) and (leading .. hit) or hit) or nil
-    if not activeSource and not asyncLoadTask then displayCache[text] = res or false end
+    if not activeSource and not asyncLoadTask then
+        if displayCount > 15000 then displayCache, displayCount = {}, 0 end
+        displayCache[text] = res or false; displayCount = displayCount + 1
+    end
     return res
 end
 
@@ -973,8 +982,8 @@ local function handleI18nHotkey(key)
     return false
 end
 
-collectgarbage("setpause", 125)
-collectgarbage("setstepmul", 300)
+collectgarbage("setpause", 110)
+collectgarbage("setstepmul", 400)
 log(string.format("Init | game=%s locale=%s data_num=%s dir=%s", GAME, prefs.locale, tostring(prefs.data_num), I18N_DIR))
 if isEnabled() then loadDictionaries() end
 

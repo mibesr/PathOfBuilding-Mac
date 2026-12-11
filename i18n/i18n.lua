@@ -960,7 +960,7 @@ local function handleI18nHotkey(key)
     local mod = utils.isPrimaryModDown()
     if key == "F2" or ((key == "l" or key == "L") and mod) then PobToolsCycleLocale(); return true end
     if key == "F4" then
-        local cpuStr = utils.samplePosixProcessStats()
+        local cpuStr = utils.sampleProcessStats()
         local memMB = collectgarbage("count") / 1024
         local dCnt, lCnt, idCnt = 0, 0, 0
         for _ in pairs(displayCache) do dCnt = dCnt + 1 end

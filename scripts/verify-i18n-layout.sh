@@ -27,6 +27,14 @@ check 'grep -q entry.lua windows/launcher.cpp && grep -q push_back windows/launc
 check 'grep -q crossEntryCandidate macos/launcher.cpp' "macOS launcher falls back to entry.lua"
 check 'grep -q "refresh entry.lua" macos/launcher.cpp' "macOS RelocateRuntime refreshes entry.lua"
 
+
+echo "==> Win/Linux launchers"
+check '[[ -f linux/launcher.c ]]' "linux/launcher.c present"
+check 'grep -q entry.lua linux/launcher.c' "Linux launcher defaults toward entry.lua"
+check 'grep -q ResolveDefaultScript windows/launcher.cpp || grep -q entry.lua windows/launcher.cpp' "Windows launcher resolves entry.lua"
+check 'grep -q sampleProcessStats i18n/i18n_utils.lua' "unified sampleProcessStats"
+check 'grep -q sampleWindowsProcessStats i18n/i18n_utils.lua' "Windows F4 process stats helper"
+
 echo "==> Lua syntax (luajit/luac if available)"
 if command -v luajit >/dev/null 2>&1; then
   check 'luajit -bl entry.lua >/dev/null' "entry.lua bytecode"

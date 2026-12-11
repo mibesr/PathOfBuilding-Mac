@@ -98,6 +98,10 @@ endif()
 
 option(POB_ENABLE_I18N "Bundle multi-language (zh-rCN / zh-rTW / ko-KR) support" ON)
 if (POB_ENABLE_I18N)
-    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/macos/i18n" DESTINATION "${POB_RES_DEST}/src")
+    # Root i18n/ + entry.lua are shared by macOS / Windows / Linux. Installed
+    # under src/ so runtime cwd (PoB src tree) resolves dofile("i18n/...") and
+    # dofile("entry.lua") the same way on every platform.
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/i18n" DESTINATION "${POB_RES_DEST}/src")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/entry.lua" DESTINATION "${POB_RES_DEST}/src")
     pob_platform_post_install_i18n()
 endif()

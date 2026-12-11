@@ -1,4 +1,6 @@
--- mac_platform.lua: macOS-specific Objective-C runtime bridge for Cocoa IME UTF-8 input.
+-- i18n/platform/mac.lua: macOS-only Cocoa IME UTF-8 bridge (Objective-C runtime via LuaJIT FFI).
+-- Loaded only when i18n_utils.IS_MAC. Windows/Linux IME belongs in platform/win.lua / platform/linux.lua later.
+--
 local M = {}
 
 local pendingImeChars, imeHookInstalled, onCharHooked = {}, false, false

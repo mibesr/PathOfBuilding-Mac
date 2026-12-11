@@ -69,7 +69,7 @@ gh_api_get() {
 }
 
 sync_i18n_inject() {
-    local repo="Hsiung-Shao/PobTools-zh" dest_dir="macos/i18n"
+    local repo="Hsiung-Shao/PobTools-zh" dest_dir="i18n"
     echo "=== Syncing upstream i18n scripts from ${repo} ==="
     mkdir -p "$dest_dir"
 

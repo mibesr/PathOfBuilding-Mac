@@ -17,7 +17,7 @@
 //
 //      In bundle mode the entry script is <AppSupport>/src/mac_entry.lua
 //      (a thin bootstrap that installs the in-app updater's manifest
-//      filter, then hands off to src/Launch.lua via dofile). If
+//      filter, then hands off to src/entry.lua → Launch.lua). If
 //      mac_entry.lua isn't present, we fall back to src/Launch.lua
 //      directly so a stripped-down bundle still launches.
 //
@@ -187,6 +187,19 @@ static std::optional<fs::path> RelocateRuntime(const fs::path& bundleSrc)
         }
     }
 
+    // Always refresh entry.lua (shared cross-platform i18n bootstrap) from the bundle.
+    const fs::path crossEntrySrc = bundleSrc / "entry.lua";
+    const fs::path crossEntryDst = appSrc   / "entry.lua";
+    if (fs::exists(crossEntrySrc)) {
+        fs::remove(crossEntryDst, ec);
+        fs::copy_file(crossEntrySrc, crossEntryDst,
+            fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            std::fprintf(stderr, "RelocateRuntime: refresh entry.lua failed: %s\n",
+                ec.message().c_str());
+        }
+    }
+
     // Always refresh i18n/ directory from the bundle so local changes take effect
     // without requiring a POB_BUNDLE_VERSION bump or deleting Application Support.
     const fs::path i18nSrc = bundleSrc / "i18n";
@@ -311,12 +324,14 @@ int main(int argc, char** argv)
 
         const fs::path appSrcPath = *appSupport / "src";
 
-        // Prefer mac_entry.lua (the bootstrap that patches the in-app
-        // updater); fall back to Launch.lua if somehow absent.
-        const fs::path entryCandidate = appSrcPath / "mac_entry.lua";
-        const fs::path scriptPath = fs::exists(entryCandidate)
-            ? entryCandidate
-            : appSrcPath / "Launch.lua";
+        // Prefer mac_entry.lua (macOS updater patches + entry.lua handoff);
+        // fall back to entry.lua, then Launch.lua if somehow absent.
+        const fs::path macEntryCandidate = appSrcPath / "mac_entry.lua";
+        const fs::path crossEntryCandidate = appSrcPath / "entry.lua";
+        const fs::path scriptPath = fs::exists(macEntryCandidate)
+            ? macEntryCandidate
+            : (fs::exists(crossEntryCandidate) ? crossEntryCandidate
+                                               : appSrcPath / "Launch.lua");
         strncpy(scriptAbs, scriptPath.c_str(), sizeof(scriptAbs));
         scriptAbs[sizeof(scriptAbs) - 1] = '\0';
 

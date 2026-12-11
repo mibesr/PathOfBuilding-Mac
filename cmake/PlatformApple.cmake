@@ -66,7 +66,10 @@ function(pob_platform_configure_target)
 endfunction()
 
 function(pob_platform_install_lua_extras)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/macos/mac_entry.lua" DESTINATION "${POB_RES_DEST}/src")
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/macos/mac_entry.lua"
+        "${CMAKE_CURRENT_SOURCE_DIR}/entry.lua"
+        DESTINATION "${POB_RES_DEST}/src")
 endfunction()
 
 function(pob_platform_transform_manifest in_out_var)

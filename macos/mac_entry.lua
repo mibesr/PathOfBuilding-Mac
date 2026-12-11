@@ -1,8 +1,8 @@
 -- macOS bundle entry point.
 --
 -- The bundle's launcher binary points the SimpleGraphic Lua engine at this
--- file instead of Launch.lua so we can apply two patches to the in-app
--- updater BEFORE any upstream code runs.
+-- file instead of Launch.lua so we can apply macOS-only patches to the in-app
+-- updater BEFORE the shared cross-platform entry.lua (i18n + Launch.lua) runs.
 --
 -- Patch 1: manifest filter
 --   PoB's updater (UpdateCheck.lua) reads a manifest.xml that lists every
@@ -316,20 +316,9 @@ xml.ParseXML = function(...) return filterPoBVersion(origParseXML(...)) end
     end
 end
 
--- Initialize non-invasive i18n multi-language bridge (zh-rCN / zh-rTW / ko-KR / en).
-local _i18n_ok, _i18n_bridge = pcall(dofile, "i18n/i18n.lua")
-if not _i18n_ok and type(ConPrintf) == "function" then
-    ConPrintf("[PoB-i18n] FAILED to load i18n/i18n.lua: %s", tostring(_i18n_bridge))
-end
-
--- Hand off to upstream Launch.lua. cwd at this point is src/ (set by the
--- launcher → sys_main → SetWorkDir from our entry script's path), so a
--- relative dofile resolves correctly.
-dofile("Launch.lua")
-
-if _i18n_ok and type(_i18n_bridge) == "table" and type(_i18n_bridge.onAfterLaunch) == "function" then
-    pcall(_i18n_bridge.onAfterLaunch)
-end
+-- Hand off to cross-platform i18n entry (loads i18n/, Launch.lua, onAfterLaunch).
+-- cwd is src/ (set by launcher → SimpleGraphic from this script's path).
+dofile("entry.lua")
 
 -- Mac app update notifier.
 --
@@ -388,7 +377,7 @@ do
             "Install it to keep game data updates working.",
             "Open Download Page",
             function()
-                OpenURL("https://github.com/stevschmid/PathOfBuilding-Mac/releases/latest")
+                OpenURL("https://github.com/mibesr/PathOfBuilding-i18n/releases/latest")
             end,
             "Skip This Version",
             function()
@@ -405,7 +394,7 @@ do
         origOnInit(self, ...)
         pcall(function()
             self:DownloadPage(
-                "https://api.github.com/repos/stevschmid/PathOfBuilding-Mac/releases/latest",
+                "https://api.github.com/repos/mibesr/PathOfBuilding-i18n/releases/latest",
                 function(...)
                     pcall(onCheckResult, ...)
                 end)

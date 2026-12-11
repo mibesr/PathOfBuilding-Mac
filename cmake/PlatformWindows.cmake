@@ -30,14 +30,7 @@ function(pob_platform_transform_manifest in_out_var)
 endfunction()
 
 function(pob_platform_post_install_i18n)
-    install(CODE "
-        set(_launch_lua \"\${CMAKE_INSTALL_PREFIX}/${POB_RES_DEST}/src/Launch.lua\")
-        if (EXISTS \"\${_launch_lua}\")
-            file(READ \"\${_launch_lua}\" _ltxt)
-            string(FIND \"\${_ltxt}\" \"i18n/i18n\" _has_hook)
-            if (_has_hook EQUAL -1)
-                file(WRITE \"\${_launch_lua}\" \"pcall(function() require('i18n/i18n').onAfterLaunch() end)\\n\${_ltxt}\")
-            endif()
-        endif()
-    ")
+    # i18n is loaded via root entry.lua (installed by top-level CMakeLists).
+    # Do not prepend hooks into upstream Launch.lua — that ran before launch
+    # existed and is superseded by entry.lua's load-then-onAfterLaunch order.
 endfunction()

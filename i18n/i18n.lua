@@ -1,17 +1,18 @@
--- i18n.lua: Non-invasive multi-language localization bridge for Path of Building on macOS.
+-- i18n.lua: Non-invasive multi-language localization bridge for Path of Building (cross-platform).
 --
 -- Architecture & Lifecycle:
---   1. Loaded early by mac_entry.lua BEFORE Modules/Common.lua or Main.lua initialize.
+--   1. Loaded early by entry.lua (via mac_entry.lua on macOS, or Win/Linux launchers) BEFORE
+--      Modules/Common.lua or Main.lua initialize.
 --      Do NOT assume PoB globals (StripEscapes, MakeDir, main, new) exist at top-level load time.
 --   2. Implements PobTools-zh v2 dictionary contracts (meta.json, *_by_id.json, stats_by_id.json, ggpk_groups.json).
 --   3. Provides interactive language selector popup (F2 / Ctrl+L / Cmd+L) + bottom-left status button,
 --      on-demand pack updater (F3), and live CPU/memory/cache profiler (F4).
 --   4. Runs pack downloads in a background LaunchSubScript worker, slices dictionary parsing across frames,
 --      and incrementally pre-warms passive tree translations to prevent search stalls.
---   5. Bridges Cocoa GLFWContentView insertText:replacementRange: via LuaJIT FFI for CJK/Hangul IME input.
+--   5. Platform glue under i18n/platform/ (mac.lua: Cocoa IME UTF-8 bridge; win/linux later).
 local dkjson = require("dkjson")
 local utils = require("i18n/i18n_utils")
-local macPlatform = utils.IS_MAC and require("i18n/mac_platform") or nil
+local macPlatform = utils.IS_MAC and require("i18n/platform/mac") or nil
 local ok_utf8, lua_utf8 = pcall(require, "lua-utf8")
 if ok_utf8 and type(lua_utf8) == "table" and type(_G.utf8) ~= "table" then _G.utf8 = lua_utf8 end
 

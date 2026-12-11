@@ -38,9 +38,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
-    // SimpleGraphic expects argv[0] to be the path to the root Lua script
+    // SimpleGraphic expects argv[0] to be the path to the root Lua script.
+    // entry.lua is the cross-platform i18n bootstrap (loads i18n/, then Launch.lua).
     std::vector<std::string> utf8Args;
-    utf8Args.push_back("src\\Launch.lua");
+    utf8Args.push_back("src\\entry.lua");
 
     int wargc = 0;
     LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);

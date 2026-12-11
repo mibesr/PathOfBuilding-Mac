@@ -1031,42 +1031,6 @@ function M.onAfterLaunch()
             return origOnFrame(self, ...)
         end
     end
-    if type(launch.CheckForUpdates) == "function" then
-        local origCheckForUpdates = launch.CheckForUpdates
-        launch.CheckForUpdates = function(self, ...)
-            if isEnabled() then
-                queryLatestPackRelease(function()
-                    syncNativeUpdateState()
-                end)
-            end
-            return origCheckForUpdates(self, ...)
-        end
-        log("Hooked launch.CheckForUpdates for unified i18n pack updates")
-    end
-    if type(launch.ApplyUpdate) == "function" then
-        local origApplyUpdate = launch.ApplyUpdate
-        launch.ApplyUpdate = function(self, mode, ...)
-            if pendingPackUpdate and isEnabled() then
-                local pkg = pendingPackUpdate
-                pendingPackUpdate = nil
-                if i18nManagedUpdate then
-                    i18nManagedUpdate = false
-                    self.updateAvailable = "none"
-                    installZipFromUrl(pkg.num, prefs.locale, false, false, pkg.url)
-                    return
-                else
-                    local args = { ... }
-                    isDownloadingPack = true
-                    installZipFromUrl(pkg.num, prefs.locale, false, false, pkg.url, function()
-                        origApplyUpdate(self, mode, unpack(args))
-                    end)
-                    return
-                end
-            end
-            return origApplyUpdate(self, mode, ...)
-        end
-        log("Hooked launch.ApplyUpdate for unified i18n pack updates")
-    end
     if type(launch.OnKeyDown) == "function" then
         local origOnKeyDown = launch.OnKeyDown
         launch.OnKeyDown = function(self, key, doubleClick, ...)
@@ -1079,6 +1043,44 @@ function M.onAfterLaunch()
         local origOnInit = launch.OnInit
         launch.OnInit = function(self, ...)
             origOnInit(self, ...)
+            if type(launch.CheckForUpdate) == "function" and not launch._i18nCheckHooked then
+                launch._i18nCheckHooked = true
+                local origCheckForUpdate = launch.CheckForUpdate
+                launch.CheckForUpdate = function(s, ...)
+                    if isEnabled() then
+                        queryLatestPackRelease(function()
+                            syncNativeUpdateState()
+                        end)
+                    end
+                    return origCheckForUpdate(s, ...)
+                end
+                log("Hooked launch.CheckForUpdate for unified i18n pack updates")
+            end
+            if type(launch.ApplyUpdate) == "function" and not launch._i18nApplyHooked then
+                launch._i18nApplyHooked = true
+                local origApplyUpdate = launch.ApplyUpdate
+                launch.ApplyUpdate = function(s, mode, ...)
+                    if pendingPackUpdate and isEnabled() then
+                        local pkg = pendingPackUpdate
+                        pendingPackUpdate = nil
+                        if i18nManagedUpdate then
+                            i18nManagedUpdate = false
+                            s.updateAvailable = "none"
+                            installZipFromUrl(pkg.num, prefs.locale, false, false, pkg.url)
+                            return
+                        else
+                            local args = { ... }
+                            isDownloadingPack = true
+                            installZipFromUrl(pkg.num, prefs.locale, false, false, pkg.url, function()
+                                origApplyUpdate(s, mode, unpack(args))
+                            end)
+                            return
+                        end
+                    end
+                    return origApplyUpdate(s, mode, ...)
+                end
+                log("Hooked launch.ApplyUpdate for unified i18n pack updates")
+            end
             local chunk, err = loadfile("i18n/poecharm_inject.lua")
             if chunk then
                 local ok, runErr = pcall(chunk)

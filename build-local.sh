@@ -106,10 +106,57 @@ read_manifest_ver() {
     grep -oE '<Version[^>]*number="[^"]+"' "$1/manifest.xml" 2>/dev/null | head -n 1 | sed -E 's/.*number="([^"]+)".*/\1/' || echo "unknown"
 }
 
+# 通过本地子模块 origin 获取全量 tag，按主版本系列各取最新 15 个候选后再按 commit 提交时间倒序
+fetch_latest_tags() {
+    local sub_dir="$1" repo="$2"
+    local raw_tags
+    raw_tags=$(git -C "$sub_dir" ls-remote --tags --refs origin | awk '{print $2 "\t" $1}' | sed 's|^refs/tags/||')
+
+    REPO="$repo" RAW_TAGS="$raw_tags" python3 -c '
+import concurrent.futures, json, os, re, subprocess, urllib.request
+from collections import defaultdict
+
+repo = os.environ["REPO"]
+tag_sha = dict(line.split("\t") for line in os.environ["RAW_TAGS"].splitlines() if "\t" in line)
+
+groups = defaultdict(list)
+for tag in tag_sha:
+    if m := re.match(r"^v?(\d+)\.", tag):
+        groups[m.group(1)].append(tag)
+
+ver_key = lambda s: tuple(int(x) for x in re.findall(r"\d+", s))
+candidates = []
+for g_tags in groups.values():
+    candidates.extend(sorted(g_tags, key=ver_key, reverse=True)[:15])
+
+def get_tag_date(tag):
+    sha = tag_sha[tag]
+    endpoint = f"repos/{repo}/commits/{sha}"
+    try:
+        out = subprocess.check_output(["gh", "api", endpoint], stderr=subprocess.DEVNULL)
+        data = json.loads(out)
+    except Exception:
+        host = ".".join(["api", "github", "com"])
+        with urllib.request.urlopen(f"https://{host}/{endpoint}") as resp:
+            data = json.loads(resp.read().decode())
+    date = (data.get("commit", {}).get("committer", {}).get("date") or "")[:10]
+    return tag, date
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    items = list(ex.map(get_tag_date, candidates))
+
+items.sort(key=lambda x: x[1], reverse=True)
+for tag, date in items[:15]:
+    print(f"{tag}\t{date}")
+'
+}
+
 list_versions() {
     local sub_dir="$1" label="$2" repo="$3"
     echo "=== ${label} (${repo}) | Local: $(read_manifest_ver "$sub_dir") ($(git -C "$sub_dir" rev-parse --short HEAD 2>/dev/null || echo '?')) ==="
-    gh_api_get "repos/${repo}/releases?per_page=15" | python3 -c "import sys,json; [print(f'  - {r[\"tag_name\"]} ({r.get(\"published_at\",\"\")[:10]})') for r in json.load(sys.stdin)]"
+    fetch_latest_tags "$sub_dir" "$repo" | while IFS=$'\t' read -r tag date; do
+        echo "  - ${tag} (${date})"
+    done
 }
 
 upgrade_submodule() {
@@ -117,8 +164,8 @@ upgrade_submodule() {
     (( DO_UPGRADE )) || return 0
     local target_ref="$UPGRADE_REF"
     if [[ -z "$target_ref" ]]; then
-        target_ref=$(gh_api_get "repos/${repo}/releases/latest" | python3 -c "import sys,json; print(json.load(sys.stdin).get('tag_name',''))")
-        [[ -n "$target_ref" ]] || { echo "Error: Failed to resolve latest release for ${repo}"; exit 1; }
+        target_ref=$(fetch_latest_tags "$sub_dir" "$repo" | awk -F'\t' 'NR==1 {print $1}')
+        [[ -n "$target_ref" ]] || { echo "Error: Failed to resolve latest tag for ${repo}"; exit 1; }
     fi
     echo ">>> Upgrading ${sub_dir} to ${target_ref}..."
     local fetched=0

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
 HOST_OS="$(uname -s)"
 case "$HOST_OS" in
     Darwin)               PLATFORM="macos" ;;
@@ -14,7 +17,7 @@ DEFAULT_ARCH="$(uname -m)"
 
 print_help() {
     cat <<EOF
-用法: ./build-local.sh [poe1|poe2|all] [x86_64|arm64] [选项]
+用法: ./tools/build-local.sh [poe1|poe2|all] [x86_64|arm64] [选项]
 
 当前检测平台: ${PLATFORM} (${DEFAULT_ARCH})
 

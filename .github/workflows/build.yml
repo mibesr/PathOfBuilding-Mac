@@ -27,7 +27,6 @@ permissions:
 
 jobs:
   build-macos:
-    # if: false
     name: ${{ matrix.app.name }} (macOS ${{ matrix.arch.name }})
     runs-on: ${{ matrix.arch.runs_on }}
     timeout-minutes: 90
@@ -80,7 +79,6 @@ jobs:
           rm "$CERT_FILE"
           echo "CODESIGN_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
 
-      # Stop pkg-config from leaking Homebrew's openssl into the curl build.
       - name: Isolate from Homebrew
         run: echo "PKG_CONFIG_PATH=" >> $GITHUB_ENV
 
@@ -139,12 +137,8 @@ jobs:
         app:
           # - id: poe1
           #   name: Path of Building
-          #   lua_tree: PathOfBuilding
-          #   zip_name: PathOfBuilding-Win-PoE1-x64
           - id: poe2
             name: Path of Building - PoE2
-            lua_tree: PathOfBuilding-PoE2
-            zip_name: PathOfBuilding-Win-PoE2-x64
 
     steps:
       - name: Checkout (with submodules)
@@ -159,49 +153,19 @@ jobs:
           key: vcpkg-win-x64-${{ hashFiles('SimpleGraphic/vcpkg.json', 'SimpleGraphic/vcpkg-configuration.json') }}
           restore-keys: vcpkg-win-x64-
 
-      - name: Configure & Build (CMake + MSVC)
-        shell: pwsh
-        run: |
-          cmake -B build-win `
-            -DPOB_LUA_TREE="${{ matrix.app.lua_tree }}" `
-            -DPOB_BUNDLE_NAME="${{ matrix.app.name }}"
-          cmake --build build-win --config Release --parallel
-          cmake --install build-win --config Release --prefix "stage-win/${{ matrix.app.zip_name }}"
-
-      - name: Prune TreeData & prepare release ZIP
-        shell: pwsh
+      - name: Build, prune, and package
+        shell: bash
         env:
+          POB_KEEP_TREES: "2"
           IS_RELEASE: ${{ inputs.is_release }}
-        run: |
-          $stageDir = "stage-win/${{ matrix.app.zip_name }}"
-          $treeDir = "$stageDir/src/TreeData"
-          if (Test-Path $treeDir) {
-            $vers = Get-ChildItem $treeDir -Directory | Where-Object { $_.Name -match '^\d+_\d+' } | Sort-Object Name
-            if ($vers.Count -gt 2) {
-              $vers | Select-Object -First ($vers.Count - 2) | Remove-Item -Recurse -Force
-            }
-          }
-          $ver = "0.0.0"
-          $manifest = "$stageDir/src/manifest.xml"
-          if ((Test-Path $manifest) -and ((Get-Content $manifest -Raw) -match 'number="([^"]+)"')) {
-            $ver = $Matches[1]
-          }
-          $artifactName = "${{ matrix.app.zip_name }}-$ver"
-          "POB_WIN_STAGE=$stageDir" >> $env:GITHUB_ENV
-          "POB_WIN_NAME=$artifactName" >> $env:GITHUB_ENV
-
-          if ($env:IS_RELEASE -eq "true") {
-            $zipPath = "stage-win/$artifactName.zip"
-            Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath -Force
-            "POB_WIN_ZIP=$zipPath" >> $env:GITHUB_ENV
-          }
+        run: ./build-local.sh "${{ matrix.app.id }}" x86_64
 
       - name: Upload Windows artifact
         if: "!inputs.is_release"
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.POB_WIN_NAME }}
-          path: ${{ env.POB_WIN_STAGE }}
+          name: ${{ env.POB_ARTIFACT_NAME }}
+          path: ${{ env.POB_STAGE_DIR }}
           if-no-files-found: error
 
       - name: Upload release Windows ZIP
@@ -209,5 +173,59 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-test') || contains(github.ref_name, '-beta') }}
-          files: ${{ env.POB_WIN_ZIP }}
+          files: ${{ env.POB_PKG_PATH }}
+          fail_on_unmatched_files: true
+
+  build-linux:
+    name: ${{ matrix.app.name }} (Linux x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          # - id: poe1
+          #   name: Path of Building
+          - id: poe2
+            name: Path of Building - PoE2
+
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfreetype-dev libfontconfig-dev libgl1-mesa-dev libegl1-mesa-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+
+      - name: Cache vcpkg archives (Linux)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-linux-x64-${{ hashFiles('SimpleGraphic/vcpkg.json', 'SimpleGraphic/vcpkg-configuration.json') }}
+          restore-keys: vcpkg-linux-x64-
+
+      - name: Build, prune, and package
+        env:
+          POB_KEEP_TREES: "2"
+          IS_RELEASE: ${{ inputs.is_release }}
+        run: ./build-local.sh "${{ matrix.app.id }}" x86_64
+
+      - name: Upload Linux artifact
+        if: "!inputs.is_release"
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.POB_ARTIFACT_NAME }}
+          path: ${{ env.POB_STAGE_DIR }}
+          if-no-files-found: error
+
+      - name: Upload release Linux tar.gz
+        if: inputs.is_release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-test') || contains(github.ref_name, '-beta') }}
+          files: ${{ env.POB_PKG_PATH }}
           fail_on_unmatched_files: true

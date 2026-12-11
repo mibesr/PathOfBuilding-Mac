@@ -20,7 +20,7 @@ echo "==> Packaging"
 check 'grep -q "CMAKE_CURRENT_SOURCE_DIR}/i18n" CMakeLists.txt' "CMake installs root i18n/"
 check 'grep -q "entry.lua" CMakeLists.txt' "CMake installs entry.lua"
 check '! grep -q "macos/i18n" CMakeLists.txt' "CMake no longer references macos/i18n"
-check 'grep -q "dest_dir=\"i18n\"" build-local.sh' "build-local --sync-i18n targets i18n/"
+check 'grep -q "dest_dir=\"i18n\"" tools/build-local.sh' "build-local --sync-i18n targets i18n/"
 
 echo "==> Launchers"
 check 'grep -q entry.lua windows/launcher.cpp && grep -q push_back windows/launcher.cpp' "Windows launcher → entry.lua"

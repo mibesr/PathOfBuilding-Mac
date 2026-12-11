@@ -51,5 +51,5 @@ echo "==> Layout check"
 test -f i18n/i18n.lua
 test -f entry.lua
 test -f macos/mac_entry.lua
-echo "OK. Rebuild with your usual build-local.sh / CMake flow."
+echo "OK. Rebuild with your usual tools/build-local.sh / CMake flow."
 echo "Note: mac_entry.lua must dofile(\"entry.lua\"); CMake must install root i18n/ + entry.lua."

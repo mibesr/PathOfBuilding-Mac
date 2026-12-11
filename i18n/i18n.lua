@@ -37,6 +37,8 @@ local UI_STRINGS = {
         dl       = "Downloading Language Pack (v%s)...",
         wait     = "Please wait...",
         extract  = "Extracting language pack...",
+        updating = "Updating i18n...",
+        dlShort  = "i18n %d%%",
         loading  = "Loading (%d/%d)...",
         busy     = "A language pack task is already in progress.",
         failed   = "Download failed: %s",
@@ -50,6 +52,8 @@ local UI_STRINGS = {
         dl       = "正在下载语言包 (v%s)...",
         wait     = "请稍候...",
         extract  = "正在解压语言包...",
+        updating = "语言包更新中...",
+        dlShort  = "下载语言包 %d%%",
         loading  = "正在加载词典 (%d/%d)...",
         busy     = "语言包正在下载或更新中，请稍候...",
         failed   = "下载失败：%s",
@@ -63,6 +67,8 @@ local UI_STRINGS = {
         dl       = "正在下載語言包 (v%s)...",
         wait     = "請稍候...",
         extract  = "正在解壓語言包...",
+        updating = "語言包更新中...",
+        dlShort  = "下載語言包 %d%%",
         loading  = "正在載入詞典 (%d/%d)...",
         busy     = "語言包正在下載或更新中，請稍候...",
         failed   = "下載失敗：%s",
@@ -76,6 +82,8 @@ local UI_STRINGS = {
         dl       = "언어 팩 다운로드 중 (v%s)...",
         wait     = "잠시만 기다려 주세요...",
         extract  = "언어 팩 압축 해제 중...",
+        updating = "언어 팩 업데이트 중...",
+        dlShort  = "언어 팩 %d%%",
         loading  = "사전 불러오는 중 (%d/%d)...",
         busy     = "언어 팩 다운로드가 이미 진행 중입니다.",
         failed   = "다운로드 실패: %s",
@@ -396,7 +404,8 @@ end
 local PROTO, HOST, PACK_REPO, DEFAULT_DATA_NUM = "https", "github.com", "Hsiung-Shao/PobTools-zh", 28
 local isDownloadingPack = false
 local pendingPackUpdate = nil
-local i18nManagedUpdate = false
+local nativeUpdateMode = nil
+local i18nStagingActive = false
 
 local function queryLatestPackRelease(onResult)
     if type(launch) ~= "table" or type(launch.DownloadPage) ~= "function" then
@@ -406,7 +415,7 @@ local function queryLatestPackRelease(onResult)
     local apiUrl = PROTO .. "://api." .. HOST .. "/repos/" .. PACK_REPO .. "/releases"
     log("Checking language pack releases API: " .. apiUrl)
     launch:DownloadPage(apiUrl, function(response, errMsg)
-        local latestNum, latestUrl = DEFAULT_DATA_NUM, nil
+        local latestNum, latestUrl, latestDate, latestNotes = DEFAULT_DATA_NUM, nil, "", ""
         if not errMsg and type(response) == "table" and type(response.body) == "string" then
             local ok, releases = pcall(dkjson.decode, response.body)
             if ok and type(releases) == "table" then
@@ -415,6 +424,8 @@ local function queryLatestPackRelease(onResult)
                     local num = type(rel.tag_name) == "string" and tonumber(rel.tag_name:match("^data%-(%d+)$"))
                     if num and num > maxFound then
                         maxFound = num
+                        latestDate = type(rel.published_at) == "string" and rel.published_at:sub(1, 10) or ""
+                        latestNotes = type(rel.body) == "string" and rel.body or ""
                         if type(rel.assets) == "table" then
                             for _, asset in ipairs(rel.assets) do
                                 if type(asset.browser_download_url) == "string" and asset.browser_download_url:match("%.zip$") then
@@ -432,13 +443,149 @@ local function queryLatestPackRelease(onResult)
         end
         local localNum = tonumber(prefs.data_num) or 0
         if isEnabled() and (latestNum > localNum or not hasLocaleData(prefs.locale)) then
-            pendingPackUpdate = { num = latestNum, url = latestUrl }
+            local prevStaged = (pendingPackUpdate and pendingPackUpdate.num == latestNum) and pendingPackUpdate.stagedZip or nil
+            pendingPackUpdate = { num = latestNum, url = latestUrl, date = latestDate, notes = latestNotes, stagedZip = prevStaged }
             log(string.format("Language pack update available: data-%d (local: data-%d)", latestNum, localNum))
         else
             pendingPackUpdate = nil
         end
         if onResult then onResult(latestNum, latestUrl) end
     end, { header = "User-Agent: PathOfBuilding-" .. tostring(utils.OS_NAME) })
+end
+
+local function predownloadStagedPack(pkg, onDone)
+    if not pkg or i18nStagingActive or isDownloadingPack then if onDone then onDone(false) end return end
+    local zipName = "PobTools-DataV2-" .. tostring(pkg.num) .. ".zip"
+    local zipPath = I18N_DIR .. "/" .. zipName
+    local fCheck = io.open(zipPath, "rb")
+    if fCheck then
+        local sz = fCheck:seek("end") or 0
+        fCheck:close()
+        if sz > 1024 then pkg.stagedZip = zipPath; if onDone then onDone(true) end return end
+    end
+    local zipUrl = (type(pkg.url) == "string" and pkg.url ~= "") and pkg.url or (PROTO .. "://" .. HOST .. "/" .. PACK_REPO .. "/releases/download/data-" .. tostring(pkg.num) .. "/" .. zipName)
+    local userAgent = "PathOfBuilding-" .. tostring(utils.OS_NAME)
+    local dlScript = [[
+        local url, zipPath, proto, proxy, noSSL, userAgent = ...
+        local curl = require("lcurl.safe")
+        local easy, f = curl.easy(), io.open(zipPath, "wb")
+        if not f then return false, "Open failed" end
+        easy:setopt_url(url) easy:setopt(curl.OPT_USERAGENT, userAgent) easy:setopt(curl.OPT_FOLLOWLOCATION, 1) easy:setopt(curl.OPT_NOPROGRESS, 0)
+        if proto then easy:setopt(curl.OPT_IPRESOLVE, proto) end
+        if proxy then easy:setopt(curl.OPT_PROXY, proxy) end
+        if noSSL then easy:setopt(curl.OPT_SSL_VERIFYPEER, 0) easy:setopt(curl.OPT_SSL_VERIFYHOST, 0) end
+        local lp = -1
+        easy:setopt_progressfunction(function(a, b, c)
+            local tot, now = (type(a) == "number" and a or b), (type(a) == "number" and b or c)
+            if tot and tot > 0 and now and now > 0 then
+                local pct = math.min(100, math.floor((now / tot) * 100))
+                if pct ~= lp then lp = pct PobToolsStageProgress(pct) end
+            end
+            return true
+        end)
+        easy:setopt_writefunction(function(d) f:write(d) return true end)
+        local _, err = easy:perform()
+        local code = easy:getinfo(curl.INFO_RESPONSE_CODE)
+        easy:close() f:close()
+        if err then os.remove(zipPath) return false, err:msg()
+        elseif code ~= 200 then os.remove(zipPath) return false, "HTTP " .. tostring(code) end
+        return true
+    ]]
+    i18nStagingActive, isDownloadingPack, launch.updateCheckRunning, launch.updateProgress = true, true, true, "i18n 0%"
+    _G.PobToolsStageProgress = function(pct) launch.updateProgress = string.format(uiStr(prefs.locale, "dlShort"), pct) end
+    local id = LaunchSubScript(dlScript, "", "ConPrintf,PobToolsStageProgress", zipUrl, zipPath, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false, userAgent)
+    if id and type(launch.RegisterSubScript) == "function" then
+        launch:RegisterSubScript(id, function(ok, err)
+            _G.PobToolsStageProgress, i18nStagingActive, isDownloadingPack, launch.updateCheckRunning = nil, false, false, false
+            if ok then pkg.stagedZip = zipPath; log("Pre-downloaded language pack: " .. zipPath)
+            else log("Language pack pre-download warning: " .. tostring(err)) end
+            if onDone then onDone(ok) end
+        end)
+    else
+        _G.PobToolsStageProgress, i18nStagingActive, isDownloadingPack, launch.updateCheckRunning = nil, false, false, false
+        if onDone then onDone(false) end
+    end
+end
+
+local function applyStagedPack(pkg, onComplete)
+    local zipPath = pkg and pkg.stagedZip
+    log(string.format("applyStagedPack called: num=%s zip=%s", tostring(pkg and pkg.num), tostring(zipPath)))
+    if not zipPath then
+        log("applyStagedPack aborted: stagedZip is nil")
+        if onComplete then onComplete(false) end
+        return
+    end
+    local utilsModPath = (package.searchpath and package.searchpath("i18n/i18n_utils", package.path)) or "i18n/i18n_utils.lua"
+    log("applyStagedPack using utilsModPath=" .. tostring(utilsModPath) .. " destDir=" .. tostring(I18N_DIR))
+
+    local extractScript = [[
+        local zipPath, destDir, utilsModPath = ...
+        ConPrintf("[PoB-i18n:worker] Start extracting %s -> %s", tostring(zipPath), tostring(destDir))
+        local f = io.open(zipPath, "rb")
+        if not f then
+            ConPrintf("[PoB-i18n:worker] ERROR: cannot open zip file %s", tostring(zipPath))
+            return false, "Cannot open staged zip"
+        end
+        local sz = f:seek("end") or 0
+        f:close()
+        ConPrintf("[PoB-i18n:worker] Zip file size: %d bytes", sz)
+
+        local chunk, loadErr = loadfile(utilsModPath)
+        if not chunk then
+            chunk, loadErr = loadfile("i18n/i18n_utils.lua")
+        end
+        if not chunk then
+            ConPrintf("[PoB-i18n:worker] ERROR: loadfile failed: %s", tostring(loadErr))
+            return false, "Cannot load i18n_utils.lua: " .. tostring(loadErr)
+        end
+        local okMod, utilsMod = pcall(chunk)
+        if not okMod or type(utilsMod) ~= "table" then
+            ConPrintf("[PoB-i18n:worker] ERROR: execute i18n_utils failed: %s", tostring(utilsMod))
+            return false, "Init i18n_utils failed: " .. tostring(utilsMod)
+        end
+        ConPrintf("[PoB-i18n:worker] Calling extractZip...")
+        local okCall, okExtract, extractErr = pcall(utilsMod.extractZip, zipPath, destDir)
+        if not okCall then
+            ConPrintf("[PoB-i18n:worker] ERROR: extractZip threw exception: %s", tostring(okExtract))
+            return false, "extractZip exception: " .. tostring(okExtract)
+        end
+        ConPrintf("[PoB-i18n:worker] extractZip finished: ok=%s err=%s", tostring(okExtract), tostring(extractErr))
+        local rmOk, rmErr = os.remove(zipPath)
+        ConPrintf("[PoB-i18n:worker] Removed staged zip: ok=%s err=%s", tostring(rmOk), tostring(rmErr))
+        return okExtract, extractErr
+    ]]
+
+    isDownloadingPack = true
+    launch.updateAvailable = nil
+    launch.updateCheckRunning = true
+    launch.updateProgress = uiStr(prefs.locale, "updating")
+
+    local finished = false
+    local function finish(ok, err)
+        if finished then return end
+        finished = true
+        isDownloadingPack = false
+        launch.updateCheckRunning = false
+        pendingPackUpdate = nil
+        if ok then
+            prefs.data_num, prefs.last_active_locale = tonumber(pkg.num) or prefs.data_num, prefs.locale
+            savePrefs()
+            log(string.format("Applied staged language pack data-%d successfully", prefs.data_num))
+        else
+            log("Failed to extract staged pack: " .. tostring(err))
+        end
+        if onComplete then onComplete(ok) end
+    end
+
+    local id = LaunchSubScript(extractScript, "NewFileSearch,MakeDir", "ConPrintf", zipPath, I18N_DIR, utilsModPath)
+    log("applyStagedPack spawned subscript id=" .. tostring(id))
+    if id and type(launch.RegisterSubScript) == "function" then
+        launch:RegisterSubScript(id, function(ok, err)
+            finish(ok, err)
+        end)
+    else
+        finish(false, "LaunchSubScript returned nil")
+    end
 end
 
 -- Download and extract a language pack archive in a background worker subscript with live progress callbacks.
@@ -1005,17 +1152,48 @@ if isEnabled() then loadDictionaries() end
 
 local M = {}
 
-local function syncNativeUpdateState()
-    if type(launch) ~= "table" then return end
-    if pendingPackUpdate and isEnabled() then
-        if launch.updateAvailable == "none" or launch.updateAvailable == nil then
-            launch.updateAvailable = "normal"
-            i18nManagedUpdate = true
+local function appendPackNotesToChangeList(changeList, pkg)
+    if type(changeList) ~= "table" or not pkg then return end
+    if #changeList > 0 then table.insert(changeList, { height = 14 }) end
+    local datePart = (pkg.date and pkg.date ~= "") and (" (" .. pkg.date .. ")") or ""
+    table.insert(changeList, { height = 20, "^x50E050Language Pack data-" .. tostring(pkg.num) .. datePart .. "^7" })
+    local rawNotes = (pkg.notes and pkg.notes ~= "") and pkg.notes or "Updated localization dictionaries."
+    for rawLine in (rawNotes .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+        local clean = rawLine:gsub("^#+%s*", ""):gsub("%*%*(.-)%*%*", "%1"):gsub("`", "")
+        if clean == "" then
+            table.insert(changeList, { height = 8 })
+        elseif type(main) == "table" and type(main.WrapString) == "function" then
+            for _, wrapped in ipairs(main:WrapString(clean, 14, 730)) do
+                table.insert(changeList, { height = 14, "^7" .. wrapped })
+            end
+        else
+            table.insert(changeList, { height = 14, "^7" .. clean })
         end
-    elseif i18nManagedUpdate then
-        i18nManagedUpdate = false
-        if launch.updateAvailable == "normal" then
-            launch.updateAvailable = "none"
+    end
+end
+
+local function syncSequentialUpdatePipeline()
+    if type(launch) ~= "table" then return end
+    if launch.updateCheckRunning and not i18nStagingActive then return end
+    if launch.updateAvailable == "normal" or launch.updateAvailable == "basic" then
+        if not (pendingPackUpdate and pendingPackUpdate.stagedZip and nativeUpdateMode == nil and launch.updateAvailable == "normal") then
+            nativeUpdateMode = launch.updateAvailable
+        end
+    end
+    if pendingPackUpdate and isEnabled() then
+        if not pendingPackUpdate.stagedZip then
+            if not i18nStagingActive and not isDownloadingPack then
+                if launch.updateAvailable == "normal" or launch.updateAvailable == "basic" then launch.updateAvailable = nil end
+                predownloadStagedPack(pendingPackUpdate, function(ok)
+                    if ok and pendingPackUpdate and pendingPackUpdate.stagedZip then
+                        launch.updateAvailable = nativeUpdateMode or "normal"
+                    elseif nativeUpdateMode then
+                        launch.updateAvailable = nativeUpdateMode
+                    end
+                end)
+            end
+        elseif launch.updateAvailable == "none" or launch.updateAvailable == nil then
+            launch.updateAvailable = nativeUpdateMode or "normal"
         end
     end
 end
@@ -1027,7 +1205,7 @@ function M.onAfterLaunch()
         launch.OnFrame = function(self, ...)
             stepAsyncLoad()
             ensureNativeLangButton()
-            syncNativeUpdateState()
+            syncSequentialUpdatePipeline()
             return origOnFrame(self, ...)
         end
     end
@@ -1047,39 +1225,70 @@ function M.onAfterLaunch()
                 launch._i18nCheckHooked = true
                 local origCheckForUpdate = launch.CheckForUpdate
                 launch.CheckForUpdate = function(s, ...)
-                    if isEnabled() then
-                        queryLatestPackRelease(function()
-                            syncNativeUpdateState()
-                        end)
-                    end
+                    nativeUpdateMode = nil
+                    if isEnabled() then queryLatestPackRelease(nil) end
                     return origCheckForUpdate(s, ...)
                 end
-                log("Hooked launch.CheckForUpdate for unified i18n pack updates")
+                log("Hooked launch.CheckForUpdate for sequential i18n pack updates")
+            end
+            if type(main) == "table" and type(main.OpenUpdatePopup) == "function" and not main._i18nPopupHooked then
+                main._i18nPopupHooked = true
+                local origOpenUpdatePopup = main.OpenUpdatePopup
+                main.OpenUpdatePopup = function(m, ...)
+                    origOpenUpdatePopup(m, ...)
+                    if pendingPackUpdate and isEnabled() and type(m.popups) == "table" and m.popups[1] then
+                        local cl = m.popups[1].controls and m.popups[1].controls.changeLog
+                        if cl and type(cl.list) == "table" then appendPackNotesToChangeList(cl.list, pendingPackUpdate) end
+                    end
+                end
+                log("Hooked main.OpenUpdatePopup to merge language pack release notes")
+            end
+            if type(launch.OnSubError) == "function" and not launch._i18nSubErrHooked then
+                launch._i18nSubErrHooked = true
+                local origOnSubError = launch.OnSubError
+                launch.OnSubError = function(s, id, errMsg, ...)
+                    local sub = s.subScripts and s.subScripts[id]
+                    if sub and sub.type == "CUSTOM" then
+                        log(string.format("SubScript #%s error: %s", tostring(id), tostring(errMsg)))
+                        local cb = sub.callback
+                        s.subScripts[id] = nil
+                        if cb then cb(false, errMsg) end
+                        return
+                    end
+                    return origOnSubError(s, id, errMsg, ...)
+                end
+                log("Hooked launch.OnSubError for worker diagnostics")
             end
             if type(launch.ApplyUpdate) == "function" and not launch._i18nApplyHooked then
                 launch._i18nApplyHooked = true
                 local origApplyUpdate = launch.ApplyUpdate
                 launch.ApplyUpdate = function(s, mode, ...)
-                    if pendingPackUpdate and isEnabled() then
-                        local pkg = pendingPackUpdate
-                        pendingPackUpdate = nil
-                        if i18nManagedUpdate then
-                            i18nManagedUpdate = false
-                            s.updateAvailable = "none"
-                            installZipFromUrl(pkg.num, prefs.locale, false, false, pkg.url)
-                            return
-                        else
-                            local args = { ... }
-                            isDownloadingPack = true
-                            installZipFromUrl(pkg.num, prefs.locale, false, false, pkg.url, function()
-                                origApplyUpdate(s, mode, unpack(args))
-                            end)
-                            return
-                        end
+                    if pendingPackUpdate and pendingPackUpdate.stagedZip and isEnabled() then
+                        local pkg, coreMode, args = pendingPackUpdate, nativeUpdateMode, { ... }
+                        nativeUpdateMode = nil
+                        applyStagedPack(pkg, function(ok)
+                            if coreMode then
+                                origApplyUpdate(s, coreMode, unpack(args))
+                            else
+                                s.updateAvailable = nil
+                                if type(main) == "table" then
+                                    main.updateAvailableShown = nil
+                                    if type(main.toastMessages) == "table" then
+                                        table.insert(main.toastMessages, ok
+                                            and string.format("Language Pack Updated\nLoaded data-%d dictionaries.", prefs.data_num)
+                                            or "Language Pack Update Failed\nCheck console log for details.")
+                                    end
+                                end
+                                if ok then loadDictionariesAsync(nil, nil) end
+                            end
+                        end)
+                        return
                     end
-                    return origApplyUpdate(s, mode, ...)
+                    local coreMode = nativeUpdateMode or mode
+                    nativeUpdateMode = nil
+                    return origApplyUpdate(s, coreMode, ...)
                 end
-                log("Hooked launch.ApplyUpdate for unified i18n pack updates")
+                log("Hooked launch.ApplyUpdate for sequential pack + core updates")
             end
             local chunk, err = loadfile("i18n/poecharm_inject.lua")
             if chunk then
@@ -1087,11 +1296,8 @@ function M.onAfterLaunch()
                 if not ok then log("poecharm_inject.lua runtime error: " .. tostring(runErr)) end
             else log("poecharm_inject.lua not loaded: " .. tostring(err)) end
             if isEnabled() then
-                if hasLocaleData(prefs.locale) then
-                    queryLatestPackRelease(function() syncNativeUpdateState() end)
-                else
-                    downloadAndSwitchLocale(prefs.locale, false)
-                end
+                if hasLocaleData(prefs.locale) then queryLatestPackRelease(nil)
+                else downloadAndSwitchLocale(prefs.locale, false) end
             end
         end
     end

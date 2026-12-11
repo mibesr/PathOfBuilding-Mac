@@ -312,38 +312,154 @@ function M.samplePosixProcessStats()
     return res
 end
 
--- Extract a .zip archive into destDir using PoB's bundled cross-platform lzip module.
+-- Extract a .zip archive into destDir in-process using PoB's bundled zlib via LuaJIT FFI.
 function M.extractZip(zipPath, destDir)
-    local okLzip, lzip = pcall(require, "lzip")
-    if not (okLzip and type(lzip) == "table" and type(lzip.open) == "function") then
-        return false, "lzip module unavailable"
-    end
-    local zf = lzip.open(zipPath)
-    if not zf then return false, "Failed to open zip archive" end
+    local okFfi, ffi = pcall(require, "ffi")
+    if not (okFfi and ffi) then return false, "ffi unavailable" end
 
+    local zLib = nil
+    for _, name in ipairs(M.IS_WIN and { "zlib1", "zlib", "z" } or { "z", "zlib" }) do
+        local ok, lib = pcall(ffi.load, name)
+        if ok and lib then zLib = lib; break end
+    end
+    if not zLib then return false, "zlib shared library not found" end
+
+    if not _G._pobZlibInflateCdef then
+        _G._pobZlibInflateCdef = true
+        pcall(ffi.cdef, [[
+            typedef struct pob_z_stream_s {
+                const unsigned char *next_in;
+                unsigned int avail_in;
+                unsigned long total_in;
+                unsigned char *next_out;
+                unsigned int avail_out;
+                unsigned long total_out;
+                const char *msg;
+                void *state;
+                void *zalloc;
+                void *zfree;
+                void *opaque;
+                int data_type;
+                unsigned long adler;
+                unsigned long reserved;
+            } pob_z_stream;
+            int inflateInit2_(pob_z_stream *strm, int windowBits, const char *version, int stream_size);
+            int inflate(pob_z_stream *strm, int flush);
+            int inflateEnd(pob_z_stream *strm);
+        ]])
+    end
+
+    local f = io.open(zipPath, "rb")
+    if not f then return false, "Cannot open zip: " .. tostring(zipPath) end
+    local fileSize = f:seek("end") or 0
+    if fileSize < 22 then f:close(); return false, "Invalid zip size" end
+
+    local searchLen = math.min(fileSize, 65557)
+    f:seek("set", fileSize - searchLen)
+    local tail = f:read(searchLen) or ""
+    local eocdPos = nil
+    for i = #tail - 21, 1, -1 do
+        if tail:byte(i) == 0x50 and tail:byte(i + 1) == 0x4b and tail:byte(i + 2) == 0x05 and tail:byte(i + 3) == 0x06 then
+            eocdPos = i
+            break
+        end
+    end
+    if not eocdPos then f:close(); return false, "EOCD signature not found" end
+
+    local function u16(s, o) return s:byte(o) + s:byte(o + 1) * 256 end
+    local function u32(s, o) return s:byte(o) + s:byte(o + 1) * 256 + s:byte(o + 2) * 65536 + s:byte(o + 3) * 16777216 end
+
+    local totalEntries = u16(tail, eocdPos + 10)
+    local cdSize = u32(tail, eocdPos + 12)
+    local cdOffset = u32(tail, eocdPos + 16)
+
+    f:seek("set", cdOffset)
+    local cdData = f:read(cdSize) or ""
+    if #cdData < cdSize then f:close(); return false, "Truncated central directory" end
+
+    M.ensureDir(destDir)
     local madeDirs = {}
     local function ensureOutDir(dir)
-        if madeDirs[dir] then return end
+        if not dir or dir == "" or madeDirs[dir] then return end
         M.ensureDir(dir)
         madeDirs[dir] = true
     end
 
-    for idx = 1, zf:get_num_entries() do
-        local name = zf:get_name(idx)
-        if name and not name:find("%.%.") then
+    local pos = 1
+    for _ = 1, totalEntries do
+        if pos + 45 > #cdData or u32(cdData, pos) ~= 0x02014b50 then
+            f:close(); return false, "Invalid central directory header"
+        end
+        local method = u16(cdData, pos + 10)
+        local compSize = u32(cdData, pos + 20)
+        local uncompSize = u32(cdData, pos + 24)
+        local nameLen = u16(cdData, pos + 28)
+        local extraLen = u16(cdData, pos + 30)
+        local commentLen = u16(cdData, pos + 32)
+        local localOffset = u32(cdData, pos + 42)
+        local rawName = cdData:sub(pos + 46, pos + 45 + nameLen)
+        pos = pos + 46 + nameLen + extraLen + commentLen
+
+        local name = rawName:gsub("\\", "/"):gsub("^/+", "")
+        if name ~= "" and not name:find("%.%.") and not name:match("^__MACOSX/") then
             local fullOut = destDir .. "/" .. name
             if name:sub(-1) == "/" then
                 ensureOutDir(fullOut:sub(1, -2))
             else
                 local parent = fullOut:match("^(.+)/[^/]+$")
                 if parent then ensureOutDir(parent) end
-                local data = zf:read(idx)
-                local outF = data and io.open(fullOut, "wb")
-                if outF then outF:write(data); outF:close() end
+
+                f:seek("set", localOffset)
+                local lh = f:read(30) or ""
+                if #lh < 30 or u32(lh, 1) ~= 0x04034b50 then
+                    f:close(); return false, "Invalid local header for " .. name
+                end
+                local lhNameLen = u16(lh, 27)
+                local lhExtraLen = u16(lh, 29)
+                f:seek("set", localOffset + 30 + lhNameLen + lhExtraLen)
+                local compBytes = compSize > 0 and (f:read(compSize) or "") or ""
+
+                local outBytes = nil
+                if method == 0 then
+                    outBytes = compBytes
+                elseif method == 8 then
+                    if uncompSize == 0 then
+                        outBytes = ""
+                    else
+                        local strm = ffi.new("pob_z_stream")
+                        local inBuf = ffi.new("unsigned char[?]", #compBytes + 1)
+                        ffi.copy(inBuf, compBytes, #compBytes)
+                        local outBuf = ffi.new("unsigned char[?]", uncompSize)
+                        strm.next_in = inBuf
+                        strm.avail_in = #compBytes
+                        strm.next_out = outBuf
+                        strm.avail_out = uncompSize
+                        local rcInit = zLib.inflateInit2_(strm, -15, "1.2.11", ffi.sizeof(strm))
+                        if rcInit ~= 0 then
+                            f:close(); return false, "inflateInit2 failed: " .. tostring(rcInit)
+                        end
+                        local rcInf = zLib.inflate(strm, 4)
+                        zLib.inflateEnd(strm)
+                        if rcInf ~= 1 and rcInf ~= 0 then
+                            f:close(); return false, "inflate failed (" .. name .. "): " .. tostring(rcInf)
+                        end
+                        outBytes = ffi.string(outBuf, uncompSize)
+                    end
+                else
+                    f:close(); return false, "Unsupported zip compression method: " .. tostring(method)
+                end
+
+                local outF = io.open(fullOut, "wb")
+                if not outF then
+                    f:close(); return false, "Cannot open output file: " .. fullOut
+                end
+                outF:write(outBytes)
+                outF:close()
             end
         end
     end
-    zf:close()
+
+    f:close()
     return true
 end
 

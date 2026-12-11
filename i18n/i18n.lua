@@ -6,7 +6,7 @@
 --      Do NOT assume PoB globals (StripEscapes, MakeDir, main, new) exist at top-level load time.
 --   2. Implements PobTools-zh v2 dictionary contracts (meta.json, *_by_id.json, stats_by_id.json, ggpk_groups.json).
 --   3. Provides interactive language selector popup (F2 / Ctrl+L / Cmd+L) + bottom-left status button,
---      on-demand pack updater (F3), and live CPU/memory/cache profiler (F4).
+--      unified updates via bottom-left native button, and live CPU/memory/cache profiler (F4).
 --   4. Runs pack downloads in a background LaunchSubScript worker, slices dictionary parsing across frames,
 --      and incrementally pre-warms passive tree translations to prevent search stalls.
 --   5. Platform glue under i18n/platform/ (mac.lua: Cocoa IME UTF-8 bridge; win/linux later).
@@ -34,13 +34,11 @@ local UI_STRINGS = {
         packTitle= "Language Pack",
         select   = "Select Display Language (F2)",
         checking = "Checking for updates...",
-        upToDate = "Already up to date (v%s).",
         dl       = "Downloading Language Pack (v%s)...",
         wait     = "Please wait...",
         extract  = "Extracting language pack...",
         loading  = "Loading (%d/%d)...",
         busy     = "A language pack task is already in progress.",
-        enMode   = "Currently in English mode. Press F2 to select a language.",
         failed   = "Download failed: %s",
         cancel   = "Cancel",
     },
@@ -49,13 +47,11 @@ local UI_STRINGS = {
         packTitle= "语言包更新",
         select   = "选择显示语言 (F2)",
         checking = "正在检查语言包更新...",
-        upToDate = "当前已是最新版本 (v%s)",
         dl       = "正在下载语言包 (v%s)...",
         wait     = "请稍候...",
         extract  = "正在解压语言包...",
         loading  = "正在加载词典 (%d/%d)...",
         busy     = "语言包正在下载或更新中，请稍候...",
-        enMode   = "当前为英文模式，请先按 F2 选择要切换的语言。",
         failed   = "下载失败：%s",
         cancel   = "取消",
     },
@@ -64,13 +60,11 @@ local UI_STRINGS = {
         packTitle= "語言包更新",
         select   = "選擇顯示語言 (F2)",
         checking = "正在檢查語言包更新...",
-        upToDate = "目前已是最新版本 (v%s)",
         dl       = "正在下載語言包 (v%s)...",
         wait     = "請稍候...",
         extract  = "正在解壓語言包...",
         loading  = "正在載入詞典 (%d/%d)...",
         busy     = "語言包正在下載或更新中，請稍候...",
-        enMode   = "目前為英文模式，請先按 F2 選擇要切換的語言。",
         failed   = "下載失敗：%s",
         cancel   = "取消",
     },
@@ -79,13 +73,11 @@ local UI_STRINGS = {
         packTitle= "언어 팩 업데이트",
         select   = "표시 언어 선택 (F2)",
         checking = "언어 팩 업데이트 확인 중...",
-        upToDate = "이미 최신 버전입니다 (v%s).",
         dl       = "언어 팩 다운로드 중 (v%s)...",
         wait     = "잠시만 기다려 주세요...",
         extract  = "언어 팩 압축 해제 중...",
         loading  = "사전 불러오는 중 (%d/%d)...",
         busy     = "언어 팩 다운로드가 이미 진행 중입니다.",
-        enMode   = "현재 영어 모드입니다. F2를 눌러 언어를 선택하세요.",
         failed   = "다운로드 실패: %s",
         cancel   = "취소",
     },
@@ -403,6 +395,51 @@ end
 
 local PROTO, HOST, PACK_REPO, DEFAULT_DATA_NUM = "https", "github.com", "Hsiung-Shao/PobTools-zh", 28
 local isDownloadingPack = false
+local pendingPackUpdate = nil
+local i18nManagedUpdate = false
+
+local function queryLatestPackRelease(onResult)
+    if type(launch) ~= "table" or type(launch.DownloadPage) ~= "function" then
+        if onResult then onResult(DEFAULT_DATA_NUM, nil) end
+        return
+    end
+    local apiUrl = PROTO .. "://api." .. HOST .. "/repos/" .. PACK_REPO .. "/releases"
+    log("Checking language pack releases API: " .. apiUrl)
+    launch:DownloadPage(apiUrl, function(response, errMsg)
+        local latestNum, latestUrl = DEFAULT_DATA_NUM, nil
+        if not errMsg and type(response) == "table" and type(response.body) == "string" then
+            local ok, releases = pcall(dkjson.decode, response.body)
+            if ok and type(releases) == "table" then
+                local maxFound = 0
+                for _, rel in ipairs(releases) do
+                    local num = type(rel.tag_name) == "string" and tonumber(rel.tag_name:match("^data%-(%d+)$"))
+                    if num and num > maxFound then
+                        maxFound = num
+                        if type(rel.assets) == "table" then
+                            for _, asset in ipairs(rel.assets) do
+                                if type(asset.browser_download_url) == "string" and asset.browser_download_url:match("%.zip$") then
+                                    latestUrl = asset.browser_download_url
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+                if maxFound > 0 then latestNum = maxFound end
+            end
+        elseif errMsg then
+            log("Releases API warning (falling back to default tag): " .. tostring(errMsg))
+        end
+        local localNum = tonumber(prefs.data_num) or 0
+        if isEnabled() and (latestNum > localNum or not hasLocaleData(prefs.locale)) then
+            pendingPackUpdate = { num = latestNum, url = latestUrl }
+            log(string.format("Language pack update available: data-%d (local: data-%d)", latestNum, localNum))
+        else
+            pendingPackUpdate = nil
+        end
+        if onResult then onResult(latestNum, latestUrl) end
+    end, { header = "User-Agent: PathOfBuilding-" .. tostring(utils.OS_NAME) })
+end
 
 -- Download and extract a language pack archive in a background worker subscript with live progress callbacks.
 local function downloadAndExtractInBg(url, zipPath, destDir, onProgress, onStage, onComplete)
@@ -461,7 +498,7 @@ end
 
 -- Resolve release zip URL, skip download if local prefs.data_num >= remote tag,
 -- or stream download + extract in a worker subscript followed by frame-sliced dictionary loading.
-local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, resolvedZipUrl)
+local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, resolvedZipUrl, onComplete)
     local n = tonumber(num) or DEFAULT_DATA_NUM
     local tag = "data-" .. tostring(n)
     local zipName = "PobTools-DataV2-" .. tostring(n) .. ".zip"
@@ -486,6 +523,7 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
                 showNoticePopup(packTitle, okMsg)
             end
         end
+        if onComplete then onComplete(true) end
         return
     end
 
@@ -516,10 +554,18 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
                     showNoticePopup(packTitle, errText)
                 end
             end
+            if onComplete then onComplete(false) end
             return
         end
+        pendingPackUpdate = nil
         prefs.data_num, prefs.locale, prefs.last_active_locale = n, targetLocale, targetLocale
         savePrefs()
+        if onComplete then
+            if activeProgressPopup and type(main) == "table" and type(main.ClosePopup) == "function" then pcall(main.ClosePopup, main) end
+            activeProgressPopup = nil
+            onComplete(true)
+            return
+        end
         loadDictionariesAsync(function(_, idx, total)
             if not silentIfUpToDate then updateNoticePopupMsg("^7" .. string.format(uiStr(targetLocale, "loading"), idx, total) .. "^7") end
         end, function()
@@ -529,7 +575,7 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
     end)
 end
 
-local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate, inPlace)
+local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate, inPlace, onComplete)
     local packTitle = uiStr(targetLocale, "packTitle")
     if isDownloadingPack then
         if not silentIfUpToDate then showNoticePopup(packTitle, "^7" .. uiStr(targetLocale, "busy") .. "^7") end
@@ -537,39 +583,13 @@ local function downloadAndSwitchLocale(targetLocale, silentIfUpToDate, inPlace)
     end
     if type(launch) ~= "table" or type(launch.DownloadPage) ~= "function" then return end
     isDownloadingPack = true
-    local apiUrl = PROTO .. "://api." .. HOST .. "/repos/" .. PACK_REPO .. "/releases"
-    log("Checking language pack releases API: " .. apiUrl)
     if not silentIfUpToDate then
         local chkMsg = "^7" .. uiStr(targetLocale, "checking") .. "^7"
         if inPlace then updateNoticePopupMsg(chkMsg) else showNoticePopup(packTitle, chkMsg, true) end
     end
-    launch:DownloadPage(apiUrl, function(response, errMsg)
-        local latestNum, latestUrl = DEFAULT_DATA_NUM, nil
-        if not errMsg and type(response) == "table" and type(response.body) == "string" then
-            local ok, releases = pcall(dkjson.decode, response.body)
-            if ok and type(releases) == "table" then
-                local maxFound = 0
-                for _, rel in ipairs(releases) do
-                    local num = type(rel.tag_name) == "string" and tonumber(rel.tag_name:match("^data%-(%d+)$"))
-                    if num and num > maxFound then
-                        maxFound = num
-                        if type(rel.assets) == "table" then
-                            for _, asset in ipairs(rel.assets) do
-                                if type(asset.browser_download_url) == "string" and asset.browser_download_url:match("%.zip$") then
-                                    latestUrl = asset.browser_download_url
-                                    break
-                                end
-                            end
-                        end
-                    end
-                end
-                if maxFound > 0 then latestNum = maxFound end
-            end
-        elseif errMsg then
-            log("Releases API warning (falling back to default tag): " .. tostring(errMsg))
-        end
-        installZipFromUrl(latestNum, targetLocale, silentIfUpToDate, inPlace, latestUrl)
-    end, { header = "User-Agent: PathOfBuilding-" .. tostring(utils.OS_NAME) })
+    queryLatestPackRelease(function(latestNum, latestUrl)
+        installZipFromUrl(latestNum, targetLocale, silentIfUpToDate, inPlace, latestUrl, onComplete)
+    end)
 end
 
 local function matchPattern(text, list, useBuckets)
@@ -955,7 +975,7 @@ local function ensureNativeLangButton()
     main.controls.i18nLangBtn = btn
 end
 
--- Handle localization hotkeys: F2/Ctrl+L (selector), F3 (update check), F4 (CPU/memory/cache diagnostics).
+-- Handle localization hotkeys: F2/Ctrl+L (selector), F4 (CPU/memory/cache diagnostics).
 local function handleI18nHotkey(key)
     local mod = utils.isPrimaryModDown()
     if key == "F2" or ((key == "l" or key == "L") and mod) then PobToolsCycleLocale(); return true end
@@ -975,11 +995,6 @@ local function handleI18nHotkey(key)
         log(string.format("Perf Stats | CPU: %s | LuaMem: %.2f MB | displayCache: %d | lookupCache: %d | idCache: %d | missCache: %d | 2000 lookups: %.3f ms", cpuStr, memMB, dCnt, lCnt, idCnt, missCount, dtMs))
         return true
     end
-    if key == "F3" then
-        if isEnabled() then downloadAndSwitchLocale(prefs.locale, false)
-        else showNoticePopup(uiStr("en", "packTitle"), "^7" .. uiStr("en", "enMode") .. "^7") end
-        return true
-    end
     return false
 end
 
@@ -990,6 +1005,21 @@ if isEnabled() then loadDictionaries() end
 
 local M = {}
 
+local function syncNativeUpdateState()
+    if type(launch) ~= "table" then return end
+    if pendingPackUpdate and isEnabled() then
+        if launch.updateAvailable == "none" or launch.updateAvailable == nil then
+            launch.updateAvailable = "normal"
+            i18nManagedUpdate = true
+        end
+    elseif i18nManagedUpdate then
+        i18nManagedUpdate = false
+        if launch.updateAvailable == "normal" then
+            launch.updateAvailable = "none"
+        end
+    end
+end
+
 function M.onAfterLaunch()
     if type(launch) ~= "table" then return end
     if type(launch.OnFrame) == "function" then
@@ -997,8 +1027,45 @@ function M.onAfterLaunch()
         launch.OnFrame = function(self, ...)
             stepAsyncLoad()
             ensureNativeLangButton()
+            syncNativeUpdateState()
             return origOnFrame(self, ...)
         end
+    end
+    if type(launch.CheckForUpdates) == "function" then
+        local origCheckForUpdates = launch.CheckForUpdates
+        launch.CheckForUpdates = function(self, ...)
+            if isEnabled() then
+                queryLatestPackRelease(function()
+                    syncNativeUpdateState()
+                end)
+            end
+            return origCheckForUpdates(self, ...)
+        end
+        log("Hooked launch.CheckForUpdates for unified i18n pack updates")
+    end
+    if type(launch.ApplyUpdate) == "function" then
+        local origApplyUpdate = launch.ApplyUpdate
+        launch.ApplyUpdate = function(self, mode, ...)
+            if pendingPackUpdate and isEnabled() then
+                local pkg = pendingPackUpdate
+                pendingPackUpdate = nil
+                if i18nManagedUpdate then
+                    i18nManagedUpdate = false
+                    self.updateAvailable = "none"
+                    installZipFromUrl(pkg.num, prefs.locale, false, false, pkg.url)
+                    return
+                else
+                    local args = { ... }
+                    isDownloadingPack = true
+                    installZipFromUrl(pkg.num, prefs.locale, false, false, pkg.url, function()
+                        origApplyUpdate(self, mode, unpack(args))
+                    end)
+                    return
+                end
+            end
+            return origApplyUpdate(self, mode, ...)
+        end
+        log("Hooked launch.ApplyUpdate for unified i18n pack updates")
     end
     if type(launch.OnKeyDown) == "function" then
         local origOnKeyDown = launch.OnKeyDown
@@ -1017,7 +1084,13 @@ function M.onAfterLaunch()
                 local ok, runErr = pcall(chunk)
                 if not ok then log("poecharm_inject.lua runtime error: " .. tostring(runErr)) end
             else log("poecharm_inject.lua not loaded: " .. tostring(err)) end
-            if isEnabled() then downloadAndSwitchLocale(prefs.locale, hasLocaleData(prefs.locale)) end
+            if isEnabled() then
+                if hasLocaleData(prefs.locale) then
+                    queryLatestPackRelease(function() syncNativeUpdateState() end)
+                else
+                    downloadAndSwitchLocale(prefs.locale, false)
+                end
+            end
         end
     end
 end

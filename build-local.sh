@@ -210,6 +210,7 @@ build_variant() {
     if (( DO_CLEAN )); then
         rm -rf "$build_dir" "$stage_dir" "$HOME/Library/Application Support/${app_support_dir}/pob-i18n"
     fi
+    rm -rf "$app_path"
 
     ensure_vcpkg
     mkdir -p "$build_dir"

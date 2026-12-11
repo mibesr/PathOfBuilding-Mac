@@ -36,7 +36,7 @@ jobs:
       matrix:
         arch:
           - name: arm64
-            runs_on: macos-15
+            runs_on: macos-latest
           - name: x86_64
             runs_on: macos-15-intel
         app:

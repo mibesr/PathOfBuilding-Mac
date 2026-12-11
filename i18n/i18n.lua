@@ -42,6 +42,8 @@ local UI_STRINGS = {
         loading  = "Loading (%d/%d)...",
         busy     = "A language pack task is already in progress.",
         failed   = "Download failed: %s",
+        toastOk  = "Language Pack Updated\nLoaded data-%d dictionaries.",
+        toastErr = "Language Pack Update Failed\nCheck console log for details.",
         cancel   = "Cancel",
     },
     ["zh-rCN"] = {
@@ -57,6 +59,8 @@ local UI_STRINGS = {
         loading  = "正在加载词典 (%d/%d)...",
         busy     = "语言包正在下载或更新中，请稍候...",
         failed   = "下载失败：%s",
+        toastOk  = "语言包已更新\n已加载 data-%d 词典。",
+        toastErr = "语言包更新失败\n请查看控制台日志了解详情。",
         cancel   = "取消",
     },
     ["zh-rTW"] = {
@@ -72,6 +76,8 @@ local UI_STRINGS = {
         loading  = "正在載入詞典 (%d/%d)...",
         busy     = "語言包正在下載或更新中，請稍候...",
         failed   = "下載失敗：%s",
+        toastOk  = "語言包已更新\n已載入 data-%d 詞典。",
+        toastErr = "語言包更新失敗\n請查看控制台日誌了解詳情。",
         cancel   = "取消",
     },
     ["ko-KR"] = {
@@ -87,6 +93,8 @@ local UI_STRINGS = {
         loading  = "사전 불러오는 중 (%d/%d)...",
         busy     = "언어 팩 다운로드가 이미 진행 중입니다.",
         failed   = "다운로드 실패: %s",
+        toastOk  = "언어 팩 업데이트 완료\ndata-%d 사전을 불러왔습니다.",
+        toastErr = "언어 팩 업데이트 실패\n콘솔 로그에서 자세한 내용을 확인하세요.",
         cancel   = "취소",
     },
 }
@@ -1275,8 +1283,8 @@ function M.onAfterLaunch()
                                     main.updateAvailableShown = nil
                                     if type(main.toastMessages) == "table" then
                                         table.insert(main.toastMessages, ok
-                                            and string.format("Language Pack Updated\nLoaded data-%d dictionaries.", prefs.data_num)
-                                            or "Language Pack Update Failed\nCheck console log for details.")
+                                            and string.format(uiStr(prefs.locale, "toastOk"), prefs.data_num)
+                                            or uiStr(prefs.locale, "toastErr"))
                                     end
                                 end
                                 if ok then loadDictionariesAsync(nil, nil) end

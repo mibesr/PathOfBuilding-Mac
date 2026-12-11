@@ -17,7 +17,7 @@ DEFAULT_ARCH="$(uname -m)"
 
 print_help() {
     cat <<EOF
-用法: ./tools/build-local.sh [poe1|poe2|all] [x86_64|arm64] [选项]
+用法: ./scripts/build-local.sh [poe1|poe2|all] [x86_64|arm64] [选项]
 
 当前检测平台: ${PLATFORM} (${DEFAULT_ARCH})
 
@@ -275,7 +275,7 @@ build_variant() {
         local app_path="${stage_dir}/${bundle_name}.app"
         res_dir="${app_path}/Contents/Resources"
         resolved_ver=$(defaults read "${PWD}/${app_path}/Contents/Info.plist" CFBundleShortVersionString)
-        "$PYTHON_BIN" tools/prune_bundle.py "$res_dir" --keep-trees="$KEEP_TREES"
+        "$PYTHON_BIN" scripts/prune_bundle.py "$res_dir" --keep-trees="$KEEP_TREES"
 
         macos/sign.sh "$app_path"
         codesign --verify --deep --strict --verbose=2 "$app_path"
@@ -288,7 +288,7 @@ build_variant() {
     else
         res_dir="$stage_dir"
         resolved_ver=$(read_manifest_ver "${stage_dir}/src")
-        "$PYTHON_BIN" tools/prune_bundle.py "$res_dir" --keep-trees="$KEEP_TREES"
+        "$PYTHON_BIN" scripts/prune_bundle.py "$res_dir" --keep-trees="$KEEP_TREES"
 
         local plat_tag="Linux"
         [[ "$PLATFORM" == "windows" ]] && plat_tag="Win"

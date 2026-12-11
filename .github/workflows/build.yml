@@ -94,7 +94,7 @@ jobs:
           else
             export CODESIGN_IDENTITY=""
           fi
-          ./tools/build-local.sh "${{ matrix.app.id }}" "${{ matrix.arch.name }}"
+          ./scripts/build-local.sh "${{ matrix.app.id }}" "${{ matrix.arch.name }}"
 
       - name: Notarize and staple
         if: ${{ inputs.is_release }}
@@ -158,7 +158,7 @@ jobs:
         env:
           POB_KEEP_TREES: "2"
           IS_RELEASE: ${{ inputs.is_release }}
-        run: ./tools/build-local.sh "${{ matrix.app.id }}" x86_64
+        run: ./scripts/build-local.sh "${{ matrix.app.id }}" x86_64
 
       - name: Upload Windows artifact
         if: "!inputs.is_release"
@@ -212,7 +212,7 @@ jobs:
         env:
           POB_KEEP_TREES: "2"
           IS_RELEASE: ${{ inputs.is_release }}
-        run: ./tools/build-local.sh "${{ matrix.app.id }}" x86_64
+        run: ./scripts/build-local.sh "${{ matrix.app.id }}" x86_64
 
       - name: Upload Linux artifact
         if: "!inputs.is_release"

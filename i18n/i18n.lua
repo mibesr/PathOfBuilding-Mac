@@ -11,8 +11,8 @@
 --      and incrementally pre-warms passive tree translations to prevent search stalls.
 --   5. Platform glue under i18n/platform/ (mac.lua: Cocoa IME UTF-8 bridge; win/linux later).
 local dkjson = require("dkjson")
+local platform = require("i18n/platform/init")
 local utils = require("i18n/i18n_utils")
-local macPlatform = utils.IS_MAC and require("i18n/platform/mac") or nil
 local ok_utf8, lua_utf8 = pcall(require, "lua-utf8")
 if ok_utf8 and type(lua_utf8) == "table" and type(_G.utf8) ~= "table" then _G.utf8 = lua_utf8 end
 
@@ -113,11 +113,16 @@ local PREFS_FILE = I18N_DIR .. "/prefs.json"
 utils.ensureDir(I18N_DIR)
 utils.ensureDir(DATA_DIR)
 
-local prefs = { locale = os.getenv("POB_LOCALE") or "en", last_active_locale = "zh-rCN", data_num = 0 }
+local prefs = { locale = os.getenv("POB_LOCALE") or "en", last_active_locale = "zh-rCN", data_num = 0, debug_native_update = false }
 do
     local decoded = utils.readJsonFile(PREFS_FILE)
     if decoded then for k, v in pairs(decoded) do prefs[k] = v end end
     if os.getenv("POB_LOCALE") then prefs.locale = os.getenv("POB_LOCALE") end
+    if os.getenv("POB_DEBUG_NATIVE_UPDATE") == "1" then prefs.debug_native_update = true end
+end
+
+local function isNativeUpdateDebugEnabled()
+    return prefs.debug_native_update == true or os.getenv("POB_DEBUG_NATIVE_UPDATE") == "1"
 end
 
 local function isEnabled() return prefs.locale ~= "en" and prefs.locale ~= "off" and prefs.locale ~= "" end
@@ -701,7 +706,11 @@ local function installZipFromUrl(num, targetLocale, silentIfUpToDate, inPlace, r
         isDownloadingPack = false
         if not ok then
             if not silentIfUpToDate then
-                local errText = "^7" .. string.format(uiStr(targetLocale, "failed"), tostring(dlErr or "Unknown error")) .. "^7"
+                local rawErr = string.format(uiStr(targetLocale, "failed"), tostring(dlErr or "Unknown error"))
+                if type(main) == "table" and type(main.WrapString) == "function" then
+                    rawErr = table.concat(main:WrapString(rawErr, 16, 310), "\n^7")
+                end
+                local errText = "^7" .. rawErr .. "^7"
                 if activeProgressPopup then
                     updateNoticePopupMsg(errText)
                     activeProgressPopup = nil
@@ -1060,7 +1069,7 @@ end
 
 
 local function stepAsyncLoad()
-    if macPlatform then macPlatform.ensureImeBridge(log) end
+    platform.onFrame(log)
     if not asyncLoadTask then stepPassiveTreeWarmup() return end
     local t = asyncLoadTask
     if t.idx > #t.loadOrder then
@@ -1208,6 +1217,21 @@ end
 
 function M.onAfterLaunch()
     if type(launch) ~= "table" then return end
+    if type(_G.LaunchSubScript) == "function" and not _G._i18nSubScriptHooked then
+        _G._i18nSubScriptHooked = true
+        local origLaunchSubScript = _G.LaunchSubScript
+        _G.LaunchSubScript = function(scriptText, funcList, subList, ...)
+            if type(scriptText) == "string" and scriptText:find("UpdateCheck", 1, true) then
+                if isNativeUpdateDebugEnabled() then
+                    log("[Debug] Native UpdateCheck enabled via debug_native_update")
+                else
+                    log("Native UpdateCheck bypassed (unified cross-platform mode; set POB_DEBUG_NATIVE_UPDATE=1 to debug)")
+                    scriptText = 'return "none"'
+                end
+            end
+            return origLaunchSubScript(scriptText, funcList, subList, ...)
+        end
+    end
     if type(launch.OnFrame) == "function" then
         local origOnFrame = launch.OnFrame
         launch.OnFrame = function(self, ...)

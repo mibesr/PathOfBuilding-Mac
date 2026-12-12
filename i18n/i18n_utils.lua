@@ -137,7 +137,7 @@ function M.extractZip(zipPath, destDir)
     if not (okFfi and ffi) then return false, "ffi unavailable" end
 
     local zLib = nil
-    for _, name in ipairs(M.IS_WIN and { "zlib1", "zlib", "z" } or { "z", "zlib" }) do
+    for _, name in ipairs(M.IS_WIN and { "zlib1", "zlib", "z" } or { "z", "zlib", "libz.so.1", "libz.dylib" }) do
         local ok, lib = pcall(ffi.load, name)
         if ok and lib then zLib = lib; break end
     end

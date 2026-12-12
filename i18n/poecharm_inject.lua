@@ -1359,7 +1359,11 @@ PATCHES["GemSelectControl"] = function(class)
 	class.Draw = keepArity(origDraw, function(self, ...)
 		local buf = type(self) == "table" and self.buf or nil
 		local okZ, zh = pcall(gemNameZh, buf)
-		return withDrawMap((okZ and zh) and { [buf] = zh } or nil, origDraw, self, ...)
+		if (not okZ or not zh) and type(buf) == "string" and buf ~= "" then
+			local okS, zhS = pcall(zhInSource, "gems", buf)
+			if okS and zhS then zh = zhS end
+		end
+		return withDrawMap((zh) and { [buf] = zh } or nil, origDraw, self, ...)
 	end)
 	-- (a) input: the gem box hardcodes an ASCII-only filter ("^ %a':-") and
 	--     EditControl:Insert runs text:gsub(filterPattern,"") on every typed
@@ -2458,12 +2462,20 @@ PATCHES["EditControl"] = function(class)
 	local origDraw = class.Draw
 	if not origDraw then error("EditControl has no Draw to wrap") end
 	class.Draw = keepArity(origDraw, function(self, ...)
+		if type(self) == "table" and self.hasFocus and type(self.GetPos) == "function" and type(self.GetSize) == "function" then
+			local okP, px, py = pcall(self.GetPos, self)
+			local okS, pw, ph = pcall(self.GetSize, self)
+			if okP and okS and type(PobToolsSetImeCursorRect) == "function" then
+				PobToolsSetImeCursorRect(px, py, pw, ph)
+			end
+		end
 		return withKeepScope(editKeepList(self), origDraw, self, ...)
 	end)
 	class.OnKeyDown = keepArity(upstream, function(self, key, doubleClick)
 		-- same condition as upstream; disableRightClickPaste exists in PoE2 only
 		-- (nil in PoE1, so the extra test is harmless there)
-		local paste = (key == "v" and IsKeyDown("CTRL"))
+		local modDown = IsKeyDown("CTRL") or (pcall(IsKeyDown, "LMETA") and IsKeyDown("LMETA")) or (pcall(IsKeyDown, "RMETA") and IsKeyDown("RMETA"))
+		local paste = (key == "v" and modDown)
 			or (key == "RIGHTBUTTON" and self.Object:IsMouseOver() and not self.disableRightClickPaste)
 		if not paste then
 			return orig(self, key, doubleClick)

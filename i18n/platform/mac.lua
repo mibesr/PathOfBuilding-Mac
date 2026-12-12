@@ -7,6 +7,76 @@ local M = {}
 
 local pendingImeChars, imeHookInstalled, onCharHooked = {}, false, false
 
+local imeRect = { x = 0, y = 0, w = 0, h = 0, valid = false }
+local rectHookInstalled = false
+
+function M.setImeCursorRect(x, y, w, h)
+    imeRect.x, imeRect.y, imeRect.w, imeRect.h, imeRect.valid = x, y, w, h, true
+end
+
+local function installImeRectBridge(objc, ffi, cls, logFn)
+    if rectHookInstalled then return end
+    local selFirstRect = objc.sel_registerName("firstRectForCharacterRange:actualRange:")
+    local mRect = objc.class_getInstanceMethod(cls, selFirstRect)
+    if mRect == nil then return end
+    local origRectImp = objc.method_getImplementation(mRect)
+    if origRectImp == nil then return end
+
+    pcall(ffi.cdef, [[
+        typedef struct { double x; double y; } NSPoint;
+        typedef struct { double width; double height; } NSSize;
+        typedef struct { NSPoint origin; NSSize size; } NSRect;
+        typedef struct { unsigned long location; unsigned long length; } NSRange;
+    ]])
+
+    local rectFnType = ffi.typeof("NSRect (*)(objc_id, objc_sel, NSRange, NSRange*)")
+    local uOrigRect = ffi.new("union { objc_imp imp; NSRect (*fn)(objc_id, objc_sel, NSRange, NSRange*); }")
+    uOrigRect.imp = origRectImp
+    local origRectFn = uOrigRect.fn
+
+    local selWin = objc.sel_registerName("window")
+    local selFrame = objc.sel_registerName("frame")
+    local selConvertRect = objc.sel_registerName("convertRectToScreen:")
+    local uWinMsg = ffi.new([[union {
+        objc_imp raw;
+        objc_id (*getWin)(objc_id, objc_sel);
+        NSRect (*getRect)(objc_id, objc_sel);
+        NSRect (*convRect)(objc_id, objc_sel, NSRect);
+    }]])
+    uWinMsg.raw = objc.objc_msgSend
+
+    local rectCb = ffi.cast(rectFnType, function(self, cmd, range, actualRange)
+        if not imeRect.valid then
+            return origRectFn(self, cmd, range, actualRange)
+        end
+        local win = uWinMsg.getWin(self, selWin)
+        if win == nil then
+            return origRectFn(self, cmd, range, actualRange)
+        end
+        local viewFrame = uWinMsg.getRect(self, selFrame)
+        local screenW, screenH = 0, 0
+        if type(GetScreenSize) == "function" then
+            screenW, screenH = GetScreenSize()
+        end
+        local scaleX = (screenW > 0 and viewFrame.size.width > 0) and (viewFrame.size.width / screenW) or 1.0
+        local scaleY = (screenH > 0 and viewFrame.size.height > 0) and (viewFrame.size.height / screenH) or 1.0
+
+        local localRect = ffi.new("NSRect")
+        localRect.origin.x = imeRect.x * scaleX
+        localRect.origin.y = viewFrame.size.height - (imeRect.y + imeRect.h) * scaleY
+        localRect.size.width = math.max(1, imeRect.w * scaleX)
+        localRect.size.height = math.max(1, imeRect.h * scaleY)
+        return uWinMsg.convRect(win, selConvertRect, localRect)
+    end)
+
+    local uSetRect = ffi.new("union { objc_imp imp; NSRect (*fn)(objc_id, objc_sel, NSRange, NSRange*); }")
+    uSetRect.fn = rectCb
+    objc.method_setImplementation(mRect, uSetRect.imp)
+    _G._pobMacImeRectCb, rectHookInstalled = rectCb, true
+    if logFn then logFn("Installed macOS Cocoa IME candidate positioning bridge") end
+end
+
+
 -- Swizzle GLFWContentView's Objective-C method `insertText:replacementRange:` via LuaJIT FFI:
 -- GLFW drops non-ASCII characters committed by macOS CJK/Hangul IMEs and passes '?' to OnChar.
 -- We intercept the NSString/NSAttributedString UTF-8 bytes here, queue multibyte characters into
@@ -68,6 +138,7 @@ function M.ensureImeBridge(logFn)
     objc.method_setImplementation(method, uSet.imp)
     _G._pobMacImeInsertCb, imeHookInstalled = cb, true
     if logFn then logFn("Installed macOS Cocoa IME UTF-8 bridge") end
+    pcall(installImeRectBridge, objc, ffi, cls, logFn)
 end
 
 

@@ -61,4 +61,10 @@ function M.onFrame(logFn)
     end
 end
 
+function M.setImeCursorRect(x, y, w, h)
+    if impl and type(impl.setImeCursorRect) == "function" then
+        impl.setImeCursorRect(x, y, w, h)
+    end
+end
+
 return M

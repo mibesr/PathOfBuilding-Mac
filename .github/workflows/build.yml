@@ -118,13 +118,14 @@ jobs:
           path: ${{ env.POB_DMG_PATH }}
           if-no-files-found: error
 
-      - name: Upload release DMG
+      - name: Upload release package artifact
         if: inputs.is_release
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-test') || contains(github.ref_name, '-beta') }}
-          files: ${{ env.POB_DMG_PATH }}
-          fail_on_unmatched_files: true
+          name: release-${{ matrix.app.dmg_name }}-${{ env.POB_VERSION }}-${{ matrix.arch.name }}
+          path: ${{ env.POB_DMG_PATH }}
+          retention-days: 1
+          if-no-files-found: error
 
   build-windows:
     name: ${{ matrix.app.name }} (Windows x64)
@@ -168,13 +169,14 @@ jobs:
           path: ${{ env.POB_STAGE_DIR }}
           if-no-files-found: error
 
-      - name: Upload release Windows ZIP
+      - name: Upload release package artifact
         if: inputs.is_release
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-test') || contains(github.ref_name, '-beta') }}
-          files: ${{ env.POB_PKG_PATH }}
-          fail_on_unmatched_files: true
+          name: release-${{ env.POB_ARTIFACT_NAME }}
+          path: ${{ env.POB_PKG_PATH }}
+          retention-days: 1
+          if-no-files-found: error
 
   build-linux:
     name: ${{ matrix.app.name }} (Linux x64)
@@ -222,10 +224,11 @@ jobs:
           path: ${{ env.POB_STAGE_DIR }}
           if-no-files-found: error
 
-      - name: Upload release Linux tar.gz
+      - name: Upload release package artifact
         if: inputs.is_release
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-test') || contains(github.ref_name, '-beta') }}
-          files: ${{ env.POB_PKG_PATH }}
-          fail_on_unmatched_files: true
+          name: release-${{ env.POB_ARTIFACT_NAME }}
+          path: ${{ env.POB_PKG_PATH }}
+          retention-days: 1
+          if-no-files-found: error

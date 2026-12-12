@@ -33,10 +33,17 @@
   - **`linux.lua`**：遵循 `XDG_DATA_HOME` 规范解析用户目录，并通过 `getrusage` 采样性能。
 - 渲染层（`SimpleGraphic/engine/render/sys_glyph_cache.h`）在三端分别接入系统原生字体栈（macOS CoreText、Windows GDI `Microsoft YaHei UI`、Linux Fontconfig + FreeType2），确保所有 CJK/韩文/西里尔字符均可直接栅格化，不回退为 `[U+XXXX]` 码点。
 
-### 1.4 原生更新拦截与 Debug 隔离原理
-- 三端打包产物均保留 `branch` 与 `platform` 属性，使 `launch.devMode` 为 `false`（保持左下角「检查更新」按钮可用）。
-- 默认情况下（`debug_native_update = false`），`M.onAfterLaunch()` 会拦截 `LaunchSubScript` 中的 `UpdateCheck.lua` 并直接返回 `"none"`，使三端在点击检查更新时行为完全一致，且不会把构建期通过 `scripts/prune_bundle.py` 裁剪掉的旧赛季 `TreeData` 重新下载回本地。
-- 开启 `debug_native_update` 后，拦截放行，允许原生 `UpdateCheck.lua` 执行完整上游清单比对与诊断日志输出。
+### 1.4 原生更新拦截与 Debug 开关生效原理
+Debug 开关之所以无需重新编译即可在运行时即时切换原生更新行为，依赖以下两层机制的配合：
+
+1. **构建期解锁 `devMode`（`manifest.xml` 属性注入）**
+   - PoB 原生 `Launch.lua` 在 `OnInit()` 中检查 `manifest.xml` 的 `<Version>` 节点：若同时缺少 `branch` 和 `platform` 属性，会自动置 `self.devMode = true`，并彻底隐藏左下角更新按钮、跳过启动更新检查。
+   - 本项目在构建打包时为 `manifest.xml` 保留了 `branch` 与 `platform` 属性，确保三端运行时的 `launch.devMode` 均为 `false`，使原生更新按钮与 `CheckForUpdate` 调用链处于激活状态。
+2. **运行时 `LaunchSubScript` 动态路由（零重编译切换）**
+   - 若直接放行原生 `UpdateCheck.lua`，Windows 端（`platform="win32"`）会命中上游清单并把 `--keep-trees` 裁剪掉的旧赛季 `TreeData` 重新下载回来，而 macOS/Linux 因上游无对应 `platform` 节点不会下载，导致三端行为分裂。
+   - 因此 `i18n/i18n.lua` 在 `M.onAfterLaunch()` 中包装了全局 `LaunchSubScript`：
+     - **关闭状态（默认 `debug_native_update = false`）**：识别到 `UpdateCheck` 子脚本时，将其源码替换为 `return "none"`，使子虚拟机干净退出，三端行为保持完全一致且不破坏资源瘦身；
+     - **开启状态（`debug_native_update = true` 或 `POB_DEBUG_NATIVE_UPDATE=1`）**：原样放行 `UpdateCheck.lua` 源码进入子虚拟机。由于第 1 层已解除 `devMode` 锁定，原生检查器会立即连网比对上游 `manifest.xml` 并向控制台打印逐文件校验与缺失警告日志，实现即时开启/关闭调试。
 
 ---
 

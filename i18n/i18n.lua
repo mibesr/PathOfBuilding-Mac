@@ -1217,6 +1217,22 @@ end
 
 function M.onAfterLaunch()
     if type(launch) ~= "table" then return end
+    if type(_G.SpawnProcess) == "function" and not _G._i18nSpawnHooked then
+        _G._i18nSpawnHooked = true
+        local origSpawnProcess = _G.SpawnProcess
+        _G.SpawnProcess = function(cmd, args, ...)
+            if type(cmd) == "string" and cmd:match("[/\\]Update$") then
+                local fCheck = io.open(cmd .. ".exe", "rb") or io.open(cmd, "rb")
+                if not fCheck then
+                    log("Intercepted missing Update executable: " .. cmd .. "; restarting directly")
+                    if type(Restart) == "function" then Restart() end
+                    return
+                end
+                fCheck:close()
+            end
+            return origSpawnProcess(cmd, args, ...)
+        end
+    end
     if type(_G.LaunchSubScript) == "function" and not _G._i18nSubScriptHooked then
         _G._i18nSubScriptHooked = true
         local origLaunchSubScript = _G.LaunchSubScript
@@ -1262,6 +1278,14 @@ function M.onAfterLaunch()
                     return origCheckForUpdate(s, ...)
                 end
                 log("Hooked launch.CheckForUpdate for sequential i18n pack updates")
+            end
+            if type(main) == "table" and type(main.SetManifestBranch) == "function" and not main._i18nBranchHooked then
+                main._i18nBranchHooked = true
+                local origSetBranch = main.SetManifestBranch
+                main.SetManifestBranch = function(m, branchName, ...)
+                    if launch.versionBranch == branchName then return end
+                    return origSetBranch(m, branchName, ...)
+                end
             end
             if type(main) == "table" and type(main.OpenUpdatePopup) == "function" and not main._i18nPopupHooked then
                 main._i18nPopupHooked = true
@@ -1318,6 +1342,10 @@ function M.onAfterLaunch()
                     end
                     local coreMode = nativeUpdateMode or mode
                     nativeUpdateMode = nil
+                    if coreMode == "basic" and type(GetRuntimePath) == "function" then
+                        local fUpd = io.open(GetRuntimePath() .. "/Update.exe", "rb")
+                        if fUpd then fUpd:close() else coreMode = "normal" end
+                    end
                     return origApplyUpdate(s, coreMode, ...)
                 end
                 log("Hooked launch.ApplyUpdate for sequential pack + core updates")

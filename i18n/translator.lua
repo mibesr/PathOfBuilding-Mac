@@ -175,6 +175,28 @@ local function loadAuxiliaryTables(baseDir, meta)
         end
         collectgarbage("step", 400)
     end
+    -- Load bundled & user-level custom JSON overrides (never overwritten by Data/ pack updates)
+    local customBucket = dictBySource["custom"] or { exact = {}, patterns = {} }
+    dictBySource["custom"] = customBucket
+    local customPaths = {
+        "i18n/custom/" .. ctx.prefs.locale .. ".json",
+        "i18n/custom/" .. ctx.GAME .. "/" .. ctx.prefs.locale .. ".json",
+        ctx.I18N_DIR .. "/custom/" .. ctx.prefs.locale .. ".json",
+        ctx.I18N_DIR .. "/custom/" .. ctx.GAME .. "/" .. ctx.prefs.locale .. ".json",
+    }
+    for _, cPath in ipairs(customPaths) do
+        local doc = readJsonFile(cPath)
+        local entries = doc and doc.entries
+        if type(entries) == "table" then
+            for k, v in pairs(entries) do
+                local val = extractJsonVal(v)
+                if type(k) == "string" and type(val) == "string" and k ~= "" and val ~= "" then
+                    registerEntry(k, val, customBucket)
+                    dictLoadedCount = dictLoadedCount + 1
+                end
+            end
+        end
+    end
     collectgarbage("collect")
 end
 
@@ -333,6 +355,28 @@ local function translateSegment(english)
         if trMain and trMain ~= mainPart then return trMain .. unsupPart end
     end
 
+    local gemName, lvlQual = english:match("^(.-)( %d+/%d+)$")
+    if gemName and gemName ~= "" and lvlQual then
+        local trGem = translateAtom(gemName)
+        if trGem and trGem ~= gemName then return trGem .. lvlQual end
+    end
+
+    local hdrPrefix, hdrNum, hdrColon = english:match("^([A-Za-z ]+) #(%d+)(:?)$")
+    if hdrPrefix and hdrNum then
+        local trHdr = translateAtom(hdrPrefix .. " #%d" .. hdrColon)
+            or translateAtom(hdrPrefix .. " #1" .. hdrColon)
+            or translateAtom(hdrPrefix)
+        if trHdr then
+            if trHdr:find("%%d", 1, true) then
+                return trHdr:gsub("%%d", hdrNum)
+            elseif trHdr:find("#1", 1, true) then
+                return trHdr:gsub("#1", "#" .. hdrNum)
+            else
+                return trHdr .. " #" .. hdrNum .. hdrColon
+            end
+        end
+    end
+
     if english:sub(-1) == ")" then
         local base, suffix = english:match("^(.-)( %([A-Za-z ]+%))$")
         if base and base ~= "" and suffix then
@@ -348,11 +392,35 @@ local function translateSegment(english)
                 if any then trBase = table.concat(parts, ", ") end
             end
             local sufTrim = suffix:sub(2)
-            local trSuf = translateAtom(suffix) or translateAtom(sufTrim)
+            local STATUS_FALLBACK = { ["(Active)"] = "(已激活)", ["(Forced Active)"] = "(强制激活)", ["(Disabled)"] = "(已禁用)", ["(FullDPS)"] = "(FullDPS)" }
+            local trSuf = translateAtom(suffix) or translateAtom(sufTrim) or STATUS_FALLBACK[sufTrim]
             if trBase or trSuf then
                 local finalSuf = trSuf and (trSuf:sub(1, 1) == " " and trSuf or (" " .. trSuf)) or suffix
                 return (trBase or base) .. finalSuf
             end
+        end
+    end
+
+    local qPre, qInner, qPost = english:match("^(.-)'([^']+)'(.*)$")
+    if qInner and qInner ~= "" and (qPre ~= "" or qPost ~= "") then
+        local trInner = translateAtom(qInner)
+        if not trInner and qInner:find(", ", 1, true) then
+            local parts, any, idx = {}, false, 1
+            for seg in (qInner .. ", "):gmatch("(.-), ") do
+                local z = translateAtom(seg)
+                if z and z ~= seg then any = true end
+                parts[idx] = z or seg
+                idx = idx + 1
+            end
+            if any then trInner = table.concat(parts, ", ") end
+        end
+        trInner = trInner or qInner
+        local tmplKey = qPre .. "'{0}'" .. qPost
+        local trTmpl = translateAtom(tmplKey) or translateAtom(qPre .. "'%s'" .. qPost)
+        if trTmpl then
+            return (trTmpl:gsub("{0}", trInner):gsub("%%s", trInner))
+        elseif trInner ~= qInner then
+            return qPre .. "'" .. trInner .. "'" .. qPost
         end
     end
 

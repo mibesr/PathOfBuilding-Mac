@@ -8,7 +8,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build:
+    name: Build Cross-Platform Packages
     uses: ./.github/workflows/build.yml
     with:
       release_version: ${{ github.ref_name }}
@@ -17,7 +18,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: release
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - name: Download staged release packages
